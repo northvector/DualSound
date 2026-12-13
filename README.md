@@ -32,6 +32,9 @@ Made by **Northvector**.
   brings the window up on top of a game (borderless / windowed) with the focus, so the
   controller can change settings; the same shortcut hides it again. Exclusive-fullscreen
   games cannot be drawn over.
+- **Mute button toggles streaming** — on a DualSense, pressing the mic mute button turns
+  streaming on or off, also while a game has the focus or the window is in the tray. Its
+  light is on while audio streams to the controller.
 - **Xbox Game Bar widget** — a DualSound widget for Game Bar (`Win+G`) shows the controller
   and audio status and has the stream / output / volume controls, on top of any game; it
   can also start the app. See [Xbox Game Bar widget](#xbox-game-bar-widget).

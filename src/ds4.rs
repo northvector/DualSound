@@ -135,11 +135,11 @@ mod tests {
 
     #[test]
     fn control_report_routes_volume() {
-        let r = control_report(&AudioState { headset: false, volume: 90 }, true);
+        let r = control_report(&AudioState { headset: false, volume: 90, mute_led: false }, true);
         assert_eq!((r[21], r[22], r[24], r[25]), (0, 0, 90, 0x85));
-        let r = control_report(&AudioState { headset: true, volume: 90 }, true);
+        let r = control_report(&AudioState { headset: true, volume: 90, mute_led: false }, true);
         assert_eq!((r[21], r[22], r[24]), (90, 90, 0));
-        let r = control_report(&AudioState { headset: true, volume: 90 }, false);
+        let r = control_report(&AudioState { headset: true, volume: 90, mute_led: false }, false);
         assert_eq!((r[2], r[3], r[21], r[25]), (0, 0xF0, 0, 0));
     }
 

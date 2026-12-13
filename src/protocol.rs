@@ -99,6 +99,8 @@ pub fn input_crc_valid(report: &[u8]) -> bool {
 pub struct AudioState {
     pub headset: bool,
     pub volume: u8,
+    /// DualSense mic mute button light (the DualShock 4 has none).
+    pub mute_led: bool,
 }
 
 /// Builds output reports. Owns the rolling sequence tag and packet counter, so every
@@ -142,8 +144,8 @@ impl ReportBuilder {
 
         // Valid flag 0: AllowHeadphoneVolume | AllowSpeakerVolume | AllowAudioControl.
         r[s] = 0x10 | 0x20 | 0x80;
-        // Valid flag 1: AllowAudioMute | AllowAudioControl2. No lighting bits.
-        r[s + 1] = 0x82;
+        // Valid flag 1: AllowMuteLight | AllowAudioMute | AllowAudioControl2.
+        r[s + 1] = 0x01 | 0x02 | 0x80;
 
         r[s + 4] = if state.headset { state.volume } else { 0x3F };
         r[s + 5] = state.volume;
@@ -153,6 +155,8 @@ impl ReportBuilder {
         } else {
             AUDIO_CONTROL_OUTPUT_SPEAKER
         };
+        // Mute button light: 0 off, 1 on.
+        r[s + 8] = state.mute_led as u8;
         // Mute control: nothing muted.
         r[s + 9] = 0x00;
         // Audio control 2: speaker pre-amp gain.
@@ -321,6 +325,15 @@ pub fn resample_stereo_linear(input: &[f32], output: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_report_sets_mute_light() {
+        let mut builder = ReportBuilder::new(0);
+        let on = builder.state_report(&AudioState { headset: false, volume: 90, mute_led: true });
+        assert_eq!((on[5] & 0x01, on[12]), (0x01, 1));
+        let off = builder.state_report(&AudioState { headset: false, volume: 90, mute_led: false });
+        assert_eq!((off[5] & 0x01, off[12]), (0x01, 0));
+    }
 
     #[test]
     fn seeds_are_crc_of_hidp_headers() {

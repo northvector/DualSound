@@ -266,8 +266,13 @@ fn spawn_reader(
                             if let Some(headphones) = input.headphones {
                                 link.headphones.store(headphones, Ordering::Relaxed);
                             }
+                            let previous = buttons;
                             buttons = protocol::decode_buttons(&input.pad, buttons);
                             shared.set_pad_buttons(buttons);
+                            // The mic mute button toggles streaming, whatever has the focus.
+                            if buttons & !previous & protocol::BTN_MUTE != 0 {
+                                toggle_streaming(&shared);
+                            }
                         }
                     }
                     Err(err) => {
@@ -281,6 +286,18 @@ fn spawn_reader(
             shared.set_pad_buttons(0);
         })
         .expect("failed to spawn HID reader")
+}
+
+fn toggle_streaming(shared: &Shared) {
+    let mut enabled = false;
+    shared.update_settings(|s| {
+        s.streaming_enabled = !s.streaming_enabled;
+        enabled = s.streaming_enabled;
+    });
+    shared.log(format!(
+        "Mute button: streaming {}",
+        if enabled { "on" } else { "off" }
+    ));
 }
 
 fn spawn_writer(
@@ -371,6 +388,8 @@ impl Session<'_> {
             let desired = AudioState {
                 headset,
                 volume: settings.volume,
+                // The mute button light shows that audio streams to the controller.
+                mute_led: !self.model.is_ds4() && self.stream.is_some(),
             };
             // The DualShock 4 control report arms its audio path: only send it while streaming.
             let ds4_idle = self.model.is_ds4() && self.stream.is_none();
@@ -490,10 +509,14 @@ impl Session<'_> {
         // does. DualShock 4: the run loop arms audio with its control report right away.
         if !self.model.is_ds4() {
             self.builder.reset();
-            let state = self.applied.unwrap_or(AudioState {
-                headset: false,
-                volume: settings.volume,
-            });
+            let state = AudioState {
+                mute_led: true,
+                ..self.applied.unwrap_or(AudioState {
+                    headset: false,
+                    volume: settings.volume,
+                    mute_led: true,
+                })
+            };
             for _ in 0..8 {
                 let report = self.builder.state_report(&state);
                 self.send(report)?;
@@ -535,6 +558,13 @@ impl Session<'_> {
                 // Disarm the audio path; the next stream re-arms it.
                 if let Some(state) = self.applied.take() {
                     let _ = self.send(ds4::control_report(&state, false));
+                }
+            } else if let Some(applied) = self.applied {
+                // Turn the mute button light off, also when the app is quitting.
+                let state = AudioState { mute_led: false, ..applied };
+                let report = self.builder.state_report(&state);
+                if self.send(report).is_ok() {
+                    self.applied = Some(state);
                 }
             }
             self.shared.log("Streaming stopped");
