@@ -92,7 +92,7 @@ fn run(shared: &Shared) {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
-        .user_agent(concat!("dualsense-audio/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("dualsound/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -229,8 +229,8 @@ mod tests {
     #[test]
     fn old_path_appends_suffix() {
         assert_eq!(
-            old_path(Path::new("C:\\a\\dualsense-audio.exe")),
-            PathBuf::from("C:\\a\\dualsense-audio.exe.old")
+            old_path(Path::new("C:\\a\\dualsound.exe")),
+            PathBuf::from("C:\\a\\dualsound.exe.old")
         );
     }
 }

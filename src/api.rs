@@ -134,7 +134,7 @@ fn status(shared: &Shared) -> serde_json::Value {
     let status = shared.status.lock().clone();
     let settings = shared.settings();
     json!({
-        "app": "DualSense Audio",
+        "app": "DualSound",
         "version": crate::update::VERSION,
         "author": "Northvector",
         "controller": status.controller.as_ref().map(|c| json!({

@@ -2,7 +2,7 @@
 //
 // A UWP app whose UI is built in code (no XAML markup, so it builds with the plain C++
 // build tools). Game Bar activates it through the "microsoft.gameBarUIExtension" app
-// extension; it then talks to the running DualSense Audio app over its local API
+// extension; it then talks to the running DualSound app over its local API
 // (http://127.0.0.1:47921, see src/api.rs) and can start the app through the
 // "dualsound:" link when it is not running.
 
@@ -76,7 +76,7 @@ struct WidgetView
     XboxGameBarWidget widget{ nullptr };
     Grid root;
     TextBlock dot = Label(L"●", 14, Muted);
-    TextBlock controller = Label(L"Connecting to DualSense Audio…");
+    TextBlock controller = Label(L"Connecting to DualSound…");
     TextBlock output = Label(L"", 13, Muted);
     TextBlock error = Label(L"", 12, Bad);
     ToggleSwitch streaming;
@@ -121,7 +121,7 @@ struct WidgetView
         error.Visibility(Visibility::Collapsed);
         panel.Children().Append(error);
 
-        start.Content(box_value(L"Start DualSense Audio"));
+        start.Content(box_value(L"Start DualSound"));
         start.Visibility(Visibility::Collapsed);
         start.Click([this](auto&&, auto&&) { LaunchApp(); });
         panel.Children().Append(start);
@@ -261,7 +261,7 @@ struct WidgetView
     void ShowOffline()
     {
         dot.Foreground(BrushOf(Muted));
-        controller.Text(L"DualSense Audio is not running.");
+        controller.Text(L"DualSound is not running.");
         output.Text(L"Start it to send game audio to your controller.");
         error.Visibility(Visibility::Collapsed);
         start.Visibility(Visibility::Visible);

@@ -3,7 +3,7 @@
 # DualSound
 
 Use your DualSense / DualShock 4 speaker and headset jack wirelessly, without the official
-dongle. DualSound (the *DualSense Audio* app) streams Windows audio over Bluetooth to the
+dongle. DualSound streams Windows audio over Bluetooth to the
 controller speaker or headset jack, from a small terminal UI that lives in the tray.
 
 Made by **Northvector**.
@@ -52,7 +52,7 @@ the Windows SDK).
 
 ```powershell
 cargo build --release
-.\target\release\dualsense-audio.exe
+.\target\release\dualsound.exe
 ```
 
 Options: `--minimized` (start in the tray), `--no-conhost` (stay in the current terminal;
@@ -66,8 +66,8 @@ The widget in [`gamebar/`](gamebar) is a small UWP app made with the
 controls the running app through a local API on `127.0.0.1:47921` (only accepted from this
 PC), and starts it through the `dualsound:` link the app registers on first run.
 
-**Install:** the widget is bundled into `dualsense-audio.exe`. Right-click the tray icon ›
-**Install Xbox Game Bar widget**, or run `dualsense-audio --install-widget` (it asks for
+**Install:** the widget is bundled into `dualsound.exe`. Right-click the tray icon ›
+**Install Xbox Game Bar widget**, or run `dualsound --install-widget` (it asks for
 administrator rights). It trusts the widget's self-signed *CN=Northvector* certificate for
 app packages, installs the package, and allows the widget to reach the app on `127.0.0.1`
 (Windows blocks that for Store-style apps by default). Then open Game Bar (`Win+G`) ›
@@ -98,7 +98,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The *Release* workflow builds `dualsense-audio.exe` and publishes it as a GitHub release;
+The *Release* workflow builds `dualsound.exe` and publishes it as a GitHub release;
 running copies pick it up through auto update. The icon is drawn by
 `assets/make-icon.ps1` (re-run it after changing the design).
 

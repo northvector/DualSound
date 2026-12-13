@@ -1,4 +1,4 @@
-//! DualSense Audio: streams Windows audio to a Bluetooth DualSense (speaker or headset
+//! DualSound: streams Windows audio to a Bluetooth DualSense (speaker or headset
 //! jack, switched automatically), from a terminal UI that minimizes to the system tray.
 
 mod audio;
@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-DualSense Audio - Bluetooth audio router for the DualSense controller
+DualSound - Bluetooth audio router for the DualSense controller
 
-USAGE: dualsense-audio [--minimized] [--no-conhost] [--install-widget]
+USAGE: dualsound [--minimized] [--no-conhost] [--install-widget]
 
 By Northvector - https://github.com/northvector/DualSound
 
@@ -33,7 +33,7 @@ By Northvector - https://github.com/northvector/DualSound
   --install-widget   install the bundled Xbox Game Bar widget (asks for administrator rights)
 
 Settings: %APPDATA%\\DualSenseAudio\\settings.json
-Log:      %APPDATA%\\DualSenseAudio\\dualsense-audio.log
+Log:      %APPDATA%\\DualSenseAudio\\dualsound.log
 ";
 
 fn main() -> anyhow::Result<()> {
@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
         console::single_instance()
     };
     let Some(_instance) = instance else {
-        eprintln!("DualSense Audio is already running.");
+        eprintln!("DualSound is already running.");
         return Ok(());
     };
 
@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
     let settings = settings::load();
     let shared = Arc::new(Shared::new(settings.clone()));
     shared.log(format!(
-        "DualSense Audio {} - settings: {}",
+        "DualSound {} - settings: {}",
         env!("CARGO_PKG_VERSION"),
         settings::settings_path().display()
     ));

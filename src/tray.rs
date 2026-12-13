@@ -48,7 +48,7 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("DualSense Audio")
+        .with_tooltip("DualSound")
         .with_icon(make_icon(active))
         .build()?;
 
@@ -87,12 +87,12 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
                 let _ = tray.set_icon(Some(make_icon(active)));
             }
             let tooltip = match (&status.controller, streaming) {
-                (None, _) => "DualSense Audio - no controller".to_string(),
+                (None, _) => "DualSound - no controller".to_string(),
                 (Some(c), true) => format!(
-                    "DualSense Audio - streaming to {}",
+                    "DualSound - streaming to {}",
                     if status.active_headset { "headset" } else { "speaker" }
                 ) + if c.bluetooth { "" } else { " (USB)" },
-                (Some(_), false) => "DualSense Audio - connected, idle".to_string(),
+                (Some(_), false) => "DualSound - connected, idle".to_string(),
             };
             if tooltip != last_tooltip {
                 let _ = tray.set_tooltip(Some(&tooltip));

@@ -1,6 +1,6 @@
 [package]
-name = "dualsense-audio"
-version = "0.1.0"
+name = "dualsound"
+version = "0.2.0"
 edition = "2021"
 description = "DualSense / DualShock 4 Bluetooth audio router (speaker, headset jack) with a terminal UI"
 license = "MIT"
@@ -9,7 +9,7 @@ repository = "https://github.com/northvector/DualSound"
 build = "build.rs"
 
 [[bin]]
-name = "dualsense-audio"
+name = "dualsound"
 path = "src/main.rs"
 
 [dependencies]

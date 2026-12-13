@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use std::sync::atomic::AtomicBool;
 
-pub const WINDOW_TITLE: &str = "DualSense Audio";
+pub const WINDOW_TITLE: &str = "DualSound";
 pub const CHILD_ENV: &str = "DUALSENSE_AUDIO_CONHOST";
 
 fn window() -> Option<HWND> {

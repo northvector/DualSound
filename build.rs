@@ -51,11 +51,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Northvector"
-      VALUE "FileDescription", "DualSense Audio"
+      VALUE "FileDescription", "DualSound"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "dualsense-audio"
-      VALUE "OriginalFilename", "dualsense-audio.exe"
-      VALUE "ProductName", "DualSense Audio"
+      VALUE "InternalName", "dualsound"
+      VALUE "OriginalFilename", "dualsound.exe"
+      VALUE "ProductName", "DualSound"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "Northvector"
     END

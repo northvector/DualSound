@@ -27,7 +27,7 @@
     <Application Id="App" Executable="DualSoundWidget.exe" EntryPoint="DualSoundWidget.App">
       <uap:VisualElements
         DisplayName="DualSound"
-        Description="Control DualSense Audio (controller speaker and headset jack) from Xbox Game Bar. By Northvector."
+        Description="Control DualSound (controller speaker and headset jack) from Xbox Game Bar. By Northvector."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

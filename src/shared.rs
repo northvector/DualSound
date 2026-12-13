@@ -89,7 +89,7 @@ impl Shared {
     pub fn new(settings: Settings) -> Self {
         let log_file = std::fs::create_dir_all(settings::app_dir())
             .ok()
-            .and_then(|_| std::fs::File::create(settings::app_dir().join("dualsense-audio.log")).ok());
+            .and_then(|_| std::fs::File::create(settings::app_dir().join("dualsound.log")).ok());
         let (pad_tx, pad_rx) = crossbeam_channel::bounded(64);
         Self {
             settings: Mutex::new(settings),

@@ -382,7 +382,7 @@ impl App {
             UpdateState::Failed(err) => (format!("Update check failed: {err}"), MUTED),
         };
         let left = Line::from(vec![
-            Span::styled(" DualSense Audio ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" DualSound ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(format!("v{}", update::VERSION), Style::default().fg(MUTED)),
             Span::styled("  ·  by ", Style::default().fg(MUTED)),
             Span::styled("Northvector", Style::default().add_modifier(Modifier::BOLD)),
@@ -438,7 +438,7 @@ impl App {
         };
 
         frame.render_widget(
-            Paragraph::new(vec![controller, output, error]).block(block(" DualSense Audio ")),
+            Paragraph::new(vec![controller, output, error]).block(block(" DualSound ")),
             area,
         );
     }
