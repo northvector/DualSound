@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template: build.ps1 fills in $VERSION$ and $GAMEBAR_CLASSES$ (the SDK's runtime classes). -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  IgnorableNamespaces="uap uap3">
+
+  <Identity Name="Northvector.DualSound" Publisher="CN=Northvector" Version="$VERSION$" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>DualSound</DisplayName>
+    <PublisherDisplayName>Northvector</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <PackageDependency Name="Microsoft.VCLibs.140.00" MinVersion="14.0.30035.0" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="DualSoundWidget.exe" EntryPoint="DualSoundWidget.App">
+      <uap:VisualElements
+        DisplayName="DualSound"
+        Description="Control DualSense Audio (controller speaker and headset jack) from Xbox Game Bar. By Northvector."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Game Bar launches widgets through this protocol. -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="ms-gamebarwidget">
+            <uap:DisplayName>DualSound widget</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension
+            Name="microsoft.gameBarUIExtension"
+            Id="DualSoundWidget"
+            DisplayName="DualSound"
+            Description="Controller speaker and headset audio"
+            PublicFolder="GameBar">
+            <uap3:Properties>
+              <GameBarWidget Type="Standard">
+                <HomeMenuVisible>true</HomeMenuVisible>
+                <PinningSupported>true</PinningSupported>
+                <Window>
+                  <Size>
+                    <Height>330</Height>
+                    <Width>340</Width>
+                    <MinHeight>160</MinHeight>
+                    <MinWidth>280</MinWidth>
+                    <MaxHeight>520</MaxHeight>
+                    <MaxWidth>600</MaxWidth>
+                  </Size>
+                  <ResizeSupported>
+                    <Horizontal>true</Horizontal>
+                    <Vertical>true</Vertical>
+                  </ResizeSupported>
+                </Window>
+              </GameBarWidget>
+            </uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Extensions>
+    <!-- Activation of the Game Bar SDK's classes, implemented by Microsoft.Gaming.XboxGameBar.dll. -->
+    <Extension Category="windows.activatableClass.inProcessServer">
+      <InProcessServer>
+        <Path>Microsoft.Gaming.XboxGameBar.dll</Path>
+$GAMEBAR_CLASSES$
+      </InProcessServer>
+    </Extension>
+$GAMEBAR_PROXYSTUB$
+  </Extensions>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+</Package>

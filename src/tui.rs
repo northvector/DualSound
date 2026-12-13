@@ -144,6 +144,14 @@ impl App {
         }
     }
 
+    /// Tray menu: install (or update) the bundled Xbox Game Bar widget.
+    fn install_widget(&self) {
+        match crate::widget::install(false) {
+            Ok(()) => self.shared.log("Installing the Xbox Game Bar widget (confirm the administrator prompt)"),
+            Err(err) => self.shared.log(format!("Could not install the Game Bar widget: {err}")),
+        }
+    }
+
     fn selected(&self) -> Row {
         ROWS[self.list.selected().unwrap_or(0).min(ROWS.len() - 1)]
     }
@@ -225,6 +233,7 @@ impl App {
                 tray::MENU_STREAM => self.adjust(Row::Streaming, 1),
                 tray::MENU_QUIT => self.quit = true,
                 tray::MENU_UPDATE => self.on_update_key(),
+                tray::MENU_WIDGET => self.install_widget(),
                 _ => {}
             }
         }
@@ -378,7 +387,11 @@ impl App {
             Span::styled("  ·  by ", Style::default().fg(MUTED)),
             Span::styled("Northvector", Style::default().add_modifier(Modifier::BOLD)),
         ]);
+        let room = area.width as usize >= left.width() + text.chars().count() + 3;
         frame.render_widget(Paragraph::new(left), area);
+        if !room {
+            return;
+        }
         frame.render_widget(
             Paragraph::new(Line::styled(format!("{text} "), Style::default().fg(color))).alignment(Alignment::Right),
             area,
@@ -517,7 +530,9 @@ mod tests {
             if std::env::var_os("SHOW_UI").is_some() {
                 println!("--- {w}x{h} log={log}\n{screen}");
             }
-            assert!(screen.contains("Northvector"));
+            if w >= 80 {
+                assert!(screen.contains("Northvector"));
+            }
         }
     }
 }

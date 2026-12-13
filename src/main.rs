@@ -13,6 +13,8 @@ mod tray;
 mod tui;
 mod update;
 mod art;
+mod api;
+mod widget;
 
 use shared::Shared;
 use std::sync::atomic::Ordering;
@@ -22,12 +24,13 @@ use std::time::{Duration, Instant};
 const HELP: &str = "\
 DualSense Audio - Bluetooth audio router for the DualSense controller
 
-USAGE: dualsense-audio [--minimized] [--no-conhost]
+USAGE: dualsense-audio [--minimized] [--no-conhost] [--install-widget]
 
 By Northvector - https://github.com/northvector/DualSound
 
-  --minimized    start hidden in the system tray
-  --no-conhost   stay in the current terminal (Windows Terminal cannot hide to the tray)
+  --minimized        start hidden in the system tray
+  --no-conhost       stay in the current terminal (Windows Terminal cannot hide to the tray)
+  --install-widget   install the bundled Xbox Game Bar widget (asks for administrator rights)
 
 Settings: %APPDATA%\\DualSenseAudio\\settings.json
 Log:      %APPDATA%\\DualSenseAudio\\dualsense-audio.log
@@ -39,6 +42,9 @@ fn main() -> anyhow::Result<()> {
     if has("--help") || has("-h") {
         print!("{HELP}");
         return Ok(());
+    }
+    if has("--install-widget") {
+        return widget::install(true);
     }
 
     if !has("--no-conhost") && console::needs_conhost_relaunch() && console::relaunch_in_conhost() {
@@ -72,6 +78,10 @@ fn main() -> anyhow::Result<()> {
     let _engine = engine::spawn(shared.clone());
     let tray = tray::spawn(shared.clone());
     let _updater = update::spawn(shared.clone());
+    let _api = api::spawn(shared.clone());
+    if let Err(err) = api::register_protocol() {
+        shared.log(format!("Could not register the dualsound: link: {err}"));
+    }
 
     if settings.start_minimized || has("--minimized") {
         console::hide();

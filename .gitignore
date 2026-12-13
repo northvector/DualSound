@@ -4,3 +4,5 @@ target
 *.pdb
 **/mutants.out*/
 rustc-ice-*.txt
+gamebar/.build/
+gamebar/dist/

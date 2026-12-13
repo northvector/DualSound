@@ -12,6 +12,20 @@ fn main() {
     println!("cargo:rerun-if-changed={}", icon_active.display());
     println!("cargo:rerun-if-changed=build.rs");
 
+    // Bundle the Xbox Game Bar widget (src/widget.rs) when gamebar\build.ps1 has built it.
+    println!("cargo::rustc-check-cfg=cfg(widget_bundled)");
+    let widget = root.join("gamebar").join("dist");
+    let msix = widget.join("DualSound-Widget.msix");
+    let cer = widget.join("DualSound-Widget.cer");
+    println!("cargo:rerun-if-changed={}", msix.display());
+    println!("cargo:rerun-if-changed={}", cer.display());
+    println!("cargo:rerun-if-changed={}", root.join("gamebar").join("install.ps1").display());
+    if msix.is_file() && cer.is_file() {
+        println!("cargo:rustc-cfg=widget_bundled");
+    } else {
+        println!("cargo:warning=gamebar\\dist has no built widget: this exe will not include the Game Bar widget (run gamebar\\build.ps1 first)");
+    }
+
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let mut parts: Vec<u16> = version
         .split(['.', '-', '+'])

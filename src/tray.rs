@@ -13,6 +13,7 @@ pub const MENU_SHOW: &str = "show";
 pub const MENU_STREAM: &str = "stream";
 pub const MENU_QUIT: &str = "quit";
 pub const MENU_UPDATE: &str = "update";
+pub const MENU_WIDGET: &str = "widget";
 const HOTKEY_OVERLAY: i32 = 1;
 
 pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
@@ -31,12 +32,14 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
     let show = MenuItem::with_id(MENU_SHOW, "Show / hide window", true, None);
     let stream = CheckMenuItem::with_id(MENU_STREAM, "Stream audio to controller", true, false, None);
     let update = MenuItem::with_id(MENU_UPDATE, "Check for updates", true, None);
+    let widget = MenuItem::with_id(MENU_WIDGET, "Install Xbox Game Bar widget", crate::widget::bundled(), None);
     let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
     menu.append_items(&[
         &show,
         &PredefinedMenuItem::separator(),
         &stream,
         &update,
+        &widget,
         &PredefinedMenuItem::separator(),
         &quit,
     ])?;

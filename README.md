@@ -32,6 +32,9 @@ Made by **Northvector**.
   brings the window up on top of a game (borderless / windowed) with the focus, so the
   controller can change settings; the same shortcut hides it again. Exclusive-fullscreen
   games cannot be drawn over.
+- **Xbox Game Bar widget** — a DualSound widget for Game Bar (`Win+G`) shows the controller
+  and audio status and has the stream / output / volume controls, on top of any game; it
+  can also start the app. See [Xbox Game Bar widget](#xbox-game-bar-widget).
 - **Auto update** — checks the [latest GitHub release](https://github.com/northvector/DualSound/releases/latest)
   at start and every 6 hours, downloads the new `.exe` and swaps it in; it runs on the next
   launch, or right away with `U`. `U` also checks now; turn it off in the settings. The
@@ -52,6 +55,36 @@ cargo build --release
 Options: `--minimized` (start in the tray), `--no-conhost` (stay in the current terminal;
 Windows Terminal tabs cannot be hidden, so by default the app reopens itself in a classic
 console window).
+
+## Xbox Game Bar widget
+
+The widget in [`gamebar/`](gamebar) is a small UWP app made with the
+[Xbox Game Bar SDK](https://learn.microsoft.com/gaming/game-bar/guide/widgets-sdk). It
+controls the running app through a local API on `127.0.0.1:47921` (only accepted from this
+PC), and starts it through the `dualsound:` link the app registers on first run.
+
+**Install:** the widget is bundled into `dualsense-audio.exe`. Right-click the tray icon ›
+**Install Xbox Game Bar widget**, or run `dualsense-audio --install-widget` (it asks for
+administrator rights). It trusts the widget's self-signed *CN=Northvector* certificate for
+app packages, installs the package, and allows the widget to reach the app on `127.0.0.1`
+(Windows blocks that for Store-style apps by default). Then open Game Bar (`Win+G`) ›
+Widget menu › **DualSound**. Install again after an update to get the newer widget.
+`gamebar\install.ps1 -Uninstall` removes it.
+
+The widget window sizes itself to its content.
+
+**Build:** needs the same Visual Studio C++ Build Tools as the app (with the UWP/"store"
+C runtime, included by default) and the Windows SDK — no Visual Studio UWP workload:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File gamebar\build.ps1
+```
+
+The signed package, certificate and `install.ps1` land in `gamebar\dist`; build the widget
+before `cargo build` so the exe bundles it (without it the exe builds fine, just with no
+widget and a build warning). The first build
+downloads the Game Bar SDK from nuget.org and creates the signing certificate in your user
+certificate store.
 
 ## Releasing
 
