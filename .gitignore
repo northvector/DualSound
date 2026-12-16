@@ -6,3 +6,4 @@ target
 rustc-ice-*.txt
 gamebar/.build/
 gamebar/dist/
+/mic/usbip-setup.exe

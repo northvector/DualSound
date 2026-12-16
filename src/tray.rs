@@ -14,6 +14,8 @@ pub const MENU_STREAM: &str = "stream";
 pub const MENU_QUIT: &str = "quit";
 pub const MENU_UPDATE: &str = "update";
 pub const MENU_WIDGET: &str = "widget";
+pub const MENU_MIC: &str = "mic";
+pub const MENU_MIC_SETUP: &str = "mic-setup";
 const HOTKEY_OVERLAY: i32 = 1;
 
 pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
@@ -33,11 +35,15 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
     let stream = CheckMenuItem::with_id(MENU_STREAM, "Stream audio to controller", true, false, None);
     let update = MenuItem::with_id(MENU_UPDATE, "Check for updates", true, None);
     let widget = MenuItem::with_id(MENU_WIDGET, "Install Xbox Game Bar widget", crate::widget::bundled(), None);
+    let mic = CheckMenuItem::with_id(MENU_MIC, "DualSense microphone", false, false, None);
+    let setup = MenuItem::with_id(MENU_MIC_SETUP, "Install mic driver (restarts USB hubs)...", cfg!(mic_bundled), None);
     let quit = MenuItem::with_id(MENU_QUIT, "Quit", true, None);
     menu.append_items(&[
         &show,
         &PredefinedMenuItem::separator(),
         &stream,
+        &mic,
+        &setup,
         &update,
         &widget,
         &PredefinedMenuItem::separator(),
@@ -81,6 +87,8 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
             stream.set_checked(settings.streaming_enabled);
 
             let status = shared.status.lock().clone();
+            mic.set_enabled(status.mic_available);
+            mic.set_checked(status.mic_enabled);
             let streaming = status.streaming;
             if streaming != active {
                 active = streaming;
@@ -94,6 +102,7 @@ fn run(shared: &Shared) -> anyhow::Result<()> {
                 ) + if c.bluetooth { "" } else { " (USB)" },
                 (Some(_), false) => "DualSound - connected, idle".to_string(),
             };
+            let tooltip = if status.mic_enabled { format!("{tooltip} · mic on") } else { tooltip };
             if tooltip != last_tooltip {
                 let _ = tray.set_tooltip(Some(&tooltip));
                 last_tooltip = tooltip;

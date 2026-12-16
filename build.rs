@@ -11,6 +11,12 @@ fn main() {
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed={}", icon_active.display());
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(mic_bundled)");
+    let setup = root.join("mic/usbip-setup.exe");
+    println!("cargo:rerun-if-changed={}", setup.display());
+    if setup.is_file() && std::env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "x86_64" {
+        println!("cargo:rustc-cfg=mic_bundled");
+    }
 
     // Bundle the Xbox Game Bar widget (src/widget.rs) when gamebar\build.ps1 has built it.
     println!("cargo::rustc-check-cfg=cfg(widget_bundled)");

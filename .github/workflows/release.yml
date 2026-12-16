@@ -24,6 +24,8 @@ jobs:
       - name: Build the Xbox Game Bar widget
         shell: powershell
         run: .\gamebar\build.ps1
+      - name: Bundle signed USBip driver setup
+        run: .\mic\bundle.ps1
       - run: cargo test --release
       - run: cargo build --release
       - uses: softprops/action-gh-release@v2

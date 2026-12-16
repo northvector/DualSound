@@ -13,6 +13,9 @@ const LOG_LINES: usize = 300;
 
 #[derive(Clone, Debug, Default)]
 pub struct Status {
+    pub mic_available: bool,
+    pub mic_enabled: bool,
+    pub mic_message: String,
     pub controller: Option<ControllerInfo>,
     pub streaming: bool,
     /// Route currently used for the audio stream.

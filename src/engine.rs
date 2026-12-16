@@ -148,6 +148,8 @@ fn find_controller(api: &mut HidApi) -> Option<FoundController> {
 struct Link {
     alive: AtomicBool,
     headphones: AtomicBool,
+    external_mic: AtomicBool,
+    frames: Arc<crate::mic::Frames>,
 }
 
 /// Per-model encoder state of a running stream.
@@ -188,6 +190,7 @@ struct Session<'a> {
     ds4_builder: ds4::AudioReportBuilder,
     applied: Option<AudioState>,
     stream: Option<Stream>,
+    mic: Option<Worker>,
     stream_retry_at: Option<Instant>,
 }
 
@@ -205,6 +208,8 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
     let link = Arc::new(Link {
         alive: AtomicBool::new(true),
         headphones: AtomicBool::new(false),
+        external_mic: AtomicBool::new(false),
+        frames: Arc::default(),
     });
     let (tx, rx) = bounded::<Vec<u8>>(WRITE_QUEUE);
 
@@ -213,6 +218,7 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
 
     {
         let mut status = shared.status.lock();
+        status.mic_available = !found.model.is_ds4();
         status.controller = Some(ControllerInfo {
             name: found.name.clone(),
             bluetooth: true,
@@ -230,6 +236,7 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
         ds4_builder: ds4::AudioReportBuilder::new(),
         applied: None,
         stream: None,
+        mic: None,
         stream_retry_at: None,
     };
     let result = session.run();
@@ -242,6 +249,9 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
     {
         let mut status = shared.status.lock();
         status.streaming = false;
+        status.mic_available = false;
+        status.mic_enabled = false;
+        status.mic_message.clear();
         status.source_name = None;
     }
     result
@@ -262,16 +272,33 @@ fn spawn_reader(
                 match device.read_timeout(&mut buf, 100) {
                     Ok(0) => {}
                     Ok(n) => {
+                        if !model.is_ds4() {
+                            if let Some(packet) = protocol::mic_packet(&buf[..n]) {
+                                if link.frames.ready.load(Ordering::Acquire) {
+                                    link.frames.push(packet);
+                                }
+                                continue;
+                            }
+                        }
                         if let Some(input) = protocol::parse_input(model, &buf[..n]) {
+                            if !model.is_ds4() {
+                                link.external_mic.store(buf[55] & 2 != 0, Ordering::Relaxed);
+                            }
                             if let Some(headphones) = input.headphones {
                                 link.headphones.store(headphones, Ordering::Relaxed);
                             }
                             let previous = buttons;
                             buttons = protocol::decode_buttons(&input.pad, buttons);
                             shared.set_pad_buttons(buttons);
-                            // The mic mute button toggles streaming, whatever has the focus.
                             if buttons & !previous & protocol::BTN_MUTE != 0 {
-                                toggle_streaming(&shared);
+                                let mut status = shared.status.lock();
+                                if status.mic_enabled {
+                                    status.mic_enabled = false;
+                                    status.mic_message.clear();
+                                } else {
+                                    drop(status);
+                                    toggle_streaming(&shared);
+                                }
                             }
                         }
                     }
@@ -353,6 +380,7 @@ impl Session<'_> {
         let mut generation = 0;
         let mut settings = Settings::default();
         let mut last_jack: Option<bool> = None;
+        let mut next_mic_status = Instant::now();
 
         while self.alive() {
             if self.shared.settings_generation() != generation {
@@ -384,16 +412,40 @@ impl Session<'_> {
             };
 
             self.sync_stream(&settings)?;
+            let enabled = self.shared.status.lock().mic_enabled;
+            if enabled && self.mic.as_ref().is_none_or(Worker::finished) {
+                self.mic = Some(crate::mic::start(self.shared.clone(), self.link.frames.clone()));
+            } else if !enabled {
+                self.mic = None;
+            }
+            let mic = (enabled && self.link.frames.ready.load(Ordering::Acquire))
+                .then(|| self.link.external_mic.load(Ordering::Relaxed));
+            let mic_changed = self.builder.mic != mic;
+            self.builder.mic = mic;
+            if !self.model.is_ds4() {
+                self.link.frames.processing.configure(
+                    settings.mic_boost_db,
+                    settings.echo_cancellation && mic.is_some() && self.stream.is_some(),
+                    mic_changed || self.applied.is_none_or(|s| s.headset != headset),
+                );
+            }
+            if mic.is_some() && Instant::now() >= next_mic_status {
+                let mut status = self.shared.status.lock();
+                if status.mic_enabled {
+                    status.mic_message = self.link.frames.status();
+                }
+                next_mic_status = Instant::now() + Duration::from_millis(100);
+            }
 
             let desired = AudioState {
                 headset,
                 volume: settings.volume,
                 // The mute button light shows that audio streams to the controller.
-                mute_led: !self.model.is_ds4() && self.stream.is_some(),
+                mute_led: !self.model.is_ds4() && self.stream.is_some() && mic.is_none(),
             };
             // The DualShock 4 control report arms its audio path: only send it while streaming.
             let ds4_idle = self.model.is_ds4() && self.stream.is_none();
-            if !ds4_idle && self.applied != Some(desired) {
+            if !ds4_idle && (self.applied != Some(desired) || mic_changed) {
                 if let Some(previous) = self.applied {
                     if previous.headset != desired.headset {
                         self.shared.log(if desired.headset {
@@ -405,6 +457,10 @@ impl Session<'_> {
                 }
                 let report = self.state_report(&desired);
                 self.send(report)?;
+                if mic_changed {
+                    let report = self.builder.mic_control();
+                    self.send(report)?;
+                }
                 self.applied = Some(desired);
                 self.shared.status.lock().active_headset = headset;
             }
@@ -510,7 +566,7 @@ impl Session<'_> {
         if !self.model.is_ds4() {
             self.builder.reset();
             let state = AudioState {
-                mute_led: true,
+                mute_led: self.builder.mic.is_none(),
                 ..self.applied.unwrap_or(AudioState {
                     headset: false,
                     volume: settings.volume,
@@ -639,6 +695,10 @@ impl Session<'_> {
         };
 
         stream.clock.wait();
+        if self.builder.mic.is_some() {
+            // Use the 48 kHz playback timeline before the controller's 512-to-480 ClockFix.
+            self.link.frames.processing.render(&stream.input);
+        }
         stats
             .pcm_buffered_us
             .store(samples_to_us(rate, stream.ring.len()), Ordering::Relaxed);
@@ -648,6 +708,11 @@ impl Session<'_> {
     }
 
     fn shutdown(&mut self) {
+        self.mic = None;
+        if self.builder.mic.take().is_some() {
+            let report = self.builder.mic_control();
+            let _ = self.send(report);
+        }
         self.stop_stream();
         // Give the writer a moment to flush the final reports.
         let end = Instant::now() + Duration::from_millis(300);

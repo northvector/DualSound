@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub const MAX_MIC_BOOST_DB: u8 = 24;
+
 /// Where the controller plays the forwarded audio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputRoute {
@@ -27,6 +29,8 @@ pub struct Settings {
     pub route: OutputRoute,
     /// Controller volume, 0-127.
     pub volume: u8,
+    pub mic_boost_db: u8,
+    pub echo_cancellation: bool,
     /// Controller-side audio buffer length (16-127).
     pub buffer_length: u8,
     /// Hide to the tray immediately on launch.
@@ -44,6 +48,8 @@ impl Default for Settings {
             source_device_id: None,
             route: OutputRoute::Auto,
             volume: 100,
+            mic_boost_db: 0,
+            echo_cancellation: false,
             buffer_length: 64,
             start_minimized: false,
             auto_update: true,
@@ -55,6 +61,7 @@ impl Default for Settings {
 impl Settings {
     pub fn sanitized(mut self) -> Self {
         self.volume = self.volume.min(127);
+        self.mic_boost_db = self.mic_boost_db.min(MAX_MIC_BOOST_DB);
         self.buffer_length = self.buffer_length.clamp(16, 127);
         self
     }
@@ -85,4 +92,23 @@ pub fn save(settings: &Settings) -> anyhow::Result<()> {
     std::fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_preserve_unprocessed_audio() {
+        let mut settings: Settings = serde_json::from_str(r#"{"volume":73}"#).unwrap();
+        assert_eq!(settings.volume, 73);
+        assert_eq!(settings.mic_boost_db, 0);
+        assert!(!settings.echo_cancellation);
+        settings.mic_boost_db = 255;
+        settings.echo_cancellation = true;
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded = serde_json::from_str::<Settings>(&json).unwrap().sanitized();
+        assert_eq!(loaded.mic_boost_db, MAX_MIC_BOOST_DB);
+        assert!(loaded.echo_cancellation);
+    }
 }

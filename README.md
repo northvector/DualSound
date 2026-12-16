@@ -10,6 +10,8 @@ Made by **Northvector**.
 
 ## Features
 
+- **DualSense microphone over Bluetooth** (experimental, Windows x64) — press `M`
+  to expose a separate Windows input for games and voice chat. See [Microphone](#microphone).
 - **Audio out over Bluetooth** — WASAPI loopback of any Windows playback device, Opus
   (2 × 200-byte CBR frames per `0x39` report, 21.333 ms pacing, 512→480 "ClockFix").
 - **DualShock 4 support** (v1 `0x05C4`, v2 `0x09CC`, over Bluetooth; protocol from
@@ -32,9 +34,10 @@ Made by **Northvector**.
   brings the window up on top of a game (borderless / windowed) with the focus, so the
   controller can change settings; the same shortcut hides it again. Exclusive-fullscreen
   games cannot be drawn over.
-- **Mute button toggles streaming** — on a DualSense, pressing the mic mute button turns
+- **Mute button** — while the mic is on, pressing this stops microphone capture.
+  Otherwise, pressing the DualSense mic mute button turns
   streaming on or off, also while a game has the focus or the window is in the tray. Its
-  light is on while audio streams to the controller.
+  light is on while audio streams to the controller with the mic off.
 - **Xbox Game Bar widget** — a DualSound widget for Game Bar (`Win+G`) shows the controller
   and audio status and has the stream / output / volume controls, on top of any game; it
   can also start the app. See [Xbox Game Bar widget](#xbox-game-bar-widget).
@@ -45,12 +48,54 @@ Made by **Northvector**.
 - **Settings** persist in `%APPDATA%\DualSenseAudio\settings.json`; a log is written next
   to it (press `L` to show it in the window).
 
+## Microphone
+
+1. Save your work and finish transfers to USB devices. From the DualSound tray menu
+   choose **Install mic driver** once, or run `dualsound --install-mic`. Approve the
+   administrator prompt and keep the default installation folder. **Setup restarts
+   USB 3.0 hubs**, so attached devices can temporarily disconnect. Restart Windows
+   if prompted. Playback alone never requires this setup.
+2. Connect a DualSense or DualSense Edge over Bluetooth. Press **M** or check
+   **DualSense microphone** in the tray. A connected headset mic takes priority over
+   the controller's built-in mic. Playback can be on or off.
+3. Choose **DualSound Microphone** in Windows Sound input settings or in Discord or
+   your game. Enable the mic before launching games that only list devices at startup.
+   Check the Windows input meter while speaking. DualSound shows **waiting** until
+   controller audio arrives, **receiving** while packets arrive, and **live** with
+   a peak level when it delivers decoded audio to the USB host.
+4. Press **M** or the controller mute button to stop and remove the virtual microphone.
+   Applications may switch to another input when it disappears. The mic stays off
+   after a disconnect or restart. The DualShock 4 mic is unsupported.
+
+The x64 release embeds the signed [USBip 0.9.8.1 setup](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1)
+([BSD license](mic/LICENSE-usbip.txt)). Its compact setup installs the USB host driver
+and command-line client. DualSound serves a USB Audio Class 1 microphone on a temporary
+loopback port, decoding the controller's Opus packets to 48 kHz mono PCM. No cable app
+or physical mic modification is needed. To uninstall, close DualSound and remove USBip
+in Windows Settings → Apps if no other software uses it.
+
+### Mic boost and echo cancellation
+
+Select either setting with ↑/↓ and adjust it with ←/→. Changes take effect while the
+microphone is live. Both settings start off and are saved between sessions.
+
+- **Mic boost** raises the signal from 0 to +24 dB in 3 dB steps. Try +6 dB for a
+  quiet voice. A soft limiter rounds off loud peaks. Lower the boost if the live
+  peak often reaches 100% or speech sounds distorted.
+- **Echo cancel** uses [AEC3](https://crates.io/crates/aec3) to reduce playback
+  picked up by the microphone before applying boost. It uses the audio DualSound
+  streams to the controller as its reference and bypasses cancellation when streaming
+  stops. It cannot cancel unrelated room noise or audio from other sources.
+
+These controls run inside DualSound and require no driver changes.
+
 ## Build
 
 Requires Rust (MSVC toolchain) and the Visual Studio C++ Build Tools (for the linker and
 the Windows SDK).
 
 ```powershell
+.\mic\bundle.ps1  # download and verify the x64 installer for embedding (optional)
 cargo build --release
 .\target\release\dualsound.exe
 ```
@@ -104,7 +149,7 @@ running copies pick it up through auto update. The icon is drawn by
 
 ## Keys
 
-`↑↓` select · `←→`/`Enter` change · `S` stream · `L` show/hide log · `U` update ·
+`↑↓` select · `←→`/`Enter` change · `S` stream · `M` microphone · `L` show/hide log · `U` update ·
 `Ctrl+Alt+D` overlay · `T`/`Esc` to tray · `Q` quit
 
 The controller works too, while the window is in front (in a game it does nothing here):

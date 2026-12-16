@@ -5,6 +5,9 @@ mod audio;
 mod console;
 mod ds4;
 mod engine;
+mod mic;
+mod mic_dsp;
+mod usb_mic;
 mod protocol;
 mod sbc;
 mod settings;
@@ -24,13 +27,14 @@ use std::time::{Duration, Instant};
 const HELP: &str = "\
 DualSound - Bluetooth audio router for the DualSense controller
 
-USAGE: dualsound [--minimized] [--no-conhost] [--install-widget]
+USAGE: dualsound [--minimized] [--no-conhost] [--install-widget] [--install-mic]
 
 By Northvector - https://github.com/northvector/DualSound
 
   --minimized        start hidden in the system tray
   --no-conhost       stay in the current terminal (Windows Terminal cannot hide to the tray)
   --install-widget   install the bundled Xbox Game Bar widget (asks for administrator rights)
+  --install-mic      launch USBip driver setup (administrator rights, restarts USB hubs)
 
 Settings: %APPDATA%\\DualSenseAudio\\settings.json
 Log:      %APPDATA%\\DualSenseAudio\\dualsound.log
@@ -45,6 +49,9 @@ fn main() -> anyhow::Result<()> {
     }
     if has("--install-widget") {
         return widget::install(true);
+    }
+    if has("--install-mic") {
+        return mic::install();
     }
 
     if !has("--no-conhost") && console::needs_conhost_relaunch() && console::relaunch_in_conhost() {

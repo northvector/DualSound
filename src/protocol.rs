@@ -94,6 +94,17 @@ pub fn input_crc_valid(report: &[u8]) -> bool {
     crc32_continue(SEED_INPUT, &report[..74]) == expected
 }
 
+/// Byte 2 is a frame counter. The mono Opus payload ends immediately before the CRC.
+pub fn mic_packet(report: &[u8]) -> Option<&[u8]> {
+    if report.len() >= INPUT_REPORT_LEN && report[0] == 0x31
+        && report[1] & 2 != 0 && input_crc_valid(report)
+    {
+        Some(&report[3..74])
+    } else {
+        None
+    }
+}
+
 /// Audio configuration carried by the state report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioState {
@@ -109,6 +120,8 @@ pub struct ReportBuilder {
     sequence: u8,
     packet_counter: u8,
     pub buffer_length: u8,
+    /// None when closed, otherwise whether to use the headset microphone.
+    pub mic: Option<bool>,
     audio: [u8; AUDIO_REPORT_LEN],
 }
 
@@ -118,6 +131,7 @@ impl ReportBuilder {
             sequence: 0,
             packet_counter: 0,
             buffer_length,
+            mic: None,
             audio: [0; AUDIO_REPORT_LEN],
         }
     }
@@ -159,9 +173,26 @@ impl ReportBuilder {
         r[s + 8] = state.mute_led as u8;
         // Mute control: nothing muted.
         r[s + 9] = 0x00;
+        if let Some(external) = self.mic {
+            r[s] |= 0x40; // AllowMicVolume
+            r[s + 6] = 8;
+            r[s + 7] |= if external { 0x08 } else { 0x09 };
+        }
         // Audio control 2: speaker pre-amp gain.
         r[s + 37] = 0x02;
 
+        fill_output_crc(&mut r);
+        r
+    }
+
+    /// Open or close capture independently of speaker playback.
+    pub fn mic_control(&mut self) -> Vec<u8> {
+        let mut r = vec![0; STATE_REPORT_LEN];
+        r[0] = 0x32;
+        r[1] = self.next_sequence();
+        r[2..5].copy_from_slice(&[0x91, 7, 0xFE | self.mic.is_some() as u8]);
+        r[5..10].fill(self.buffer_length);
+        r[10] = self.packet_counter;
         fill_output_crc(&mut r);
         r
     }
@@ -179,7 +210,7 @@ impl ReportBuilder {
         r[1] = sequence;
         r[2] = 0x91;
         r[3] = 0x06;
-        r[4] = 0x7E;
+        r[4] = 0x7E | self.mic.is_some() as u8;
         r[5..9].fill(self.buffer_length);
         r[9] = self.packet_counter;
 
@@ -285,7 +316,7 @@ pub fn parse_input(model: Model, report: &[u8]) -> Option<PadInput> {
     if report.len() < 2 + 63 || report[0] != 0x31 {
         return None;
     }
-    // Bit 1 marks a microphone packet, which this app never asks for.
+    // Audio replaces the pad state, even when both tag bits are set.
     if report[1] & 0x02 != 0 || report[1] & 0x01 == 0 {
         return None;
     }
@@ -325,6 +356,31 @@ pub fn resample_stereo_linear(input: &[f32], output: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_is_separate_from_pad_input() {
+        let mut r = [0; INPUT_REPORT_LEN];
+        r[..4].copy_from_slice(&[0x31, 3, 42, 0xd4]);
+        let crc = crc32_continue(SEED_INPUT, &r[..74]);
+        r[74..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(mic_packet(&r), Some(&r[3..74]));
+        assert!(parse_input(Model::DualSense, &r).is_none());
+        assert!(mic_packet(&r[..77]).is_none());
+        r[10] ^= 1;
+        assert!(mic_packet(&r).is_none());
+    }
+
+    #[test]
+    fn mic_control_and_playback_agree() {
+        let mut b = ReportBuilder::new(64);
+        let opus = [0; OPUS_PACKET_BYTES];
+        for mic in [None, Some(false), Some(true), None] {
+            b.mic = mic;
+            let control = b.mic_control();
+            assert_eq!(control[4] & 1, mic.is_some() as u8);
+            assert_eq!(b.audio_report(&opus, &opus, false)[4] & 1, control[4] & 1);
+        }
+    }
 
     #[test]
     fn state_report_sets_mute_light() {

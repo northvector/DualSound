@@ -4,7 +4,7 @@ use crate::art;
 use crate::audio::{self, DeviceEntry};
 use crate::console;
 use crate::protocol::{self, Buttons};
-use crate::settings::{OutputRoute, Settings};
+use crate::settings::{OutputRoute, Settings, MAX_MIC_BOOST_DB};
 use crate::shared::{Shared, Status};
 use crate::tray;
 use crate::update::{self, UpdateState};
@@ -32,10 +32,15 @@ enum Row {
     Source,
     Route,
     Volume,
+    MicBoost,
+    EchoCancellation,
     AutoUpdate,
 }
 
-const ROWS: [Row; 5] = [Row::Streaming, Row::Source, Row::Route, Row::Volume, Row::AutoUpdate];
+const ROWS: [Row; 7] = [
+    Row::Streaming, Row::Source, Row::Route, Row::Volume,
+    Row::MicBoost, Row::EchoCancellation, Row::AutoUpdate,
+];
 
 impl Row {
     fn label(self) -> &'static str {
@@ -44,6 +49,8 @@ impl Row {
             Row::Source => "Play from",
             Row::Route => "Play on",
             Row::Volume => "Volume",
+            Row::MicBoost => "Mic boost",
+            Row::EchoCancellation => "Echo cancel",
             Row::AutoUpdate => "Auto update",
         }
     }
@@ -54,6 +61,8 @@ impl Row {
             Row::Source => "Which Windows output is sent to the controller.",
             Row::Route => "Auto uses the headset jack when something is plugged in, the speaker otherwise.",
             Row::Volume => "Controller volume.",
+            Row::MicBoost => "Raise mic level in 3 dB steps. Reduce boost if speech sounds distorted.",
+            Row::EchoCancellation => "Reduce playback picked up by the mic while streaming to the controller.",
             Row::AutoUpdate => "Install new versions from GitHub automatically. U checks now (or restarts into a downloaded update).",
         }
     }
@@ -170,6 +179,7 @@ impl App {
             KeyCode::Left | KeyCode::Char('h') => self.adjust(self.selected(), -1),
             KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => self.adjust(self.selected(), 1),
             KeyCode::Char('s') | KeyCode::Char('S') => self.adjust(Row::Streaming, 1),
+            KeyCode::Char('m') | KeyCode::Char('M') => crate::mic::toggle(&self.shared),
             KeyCode::Esc | KeyCode::Char('t') | KeyCode::Char('T') => console::hide(),
             KeyCode::Char('l') | KeyCode::Char('L') => self.shared.update_settings(|s| s.show_log = !s.show_log),
             KeyCode::Char('u') | KeyCode::Char('U') => self.on_update_key(),
@@ -234,6 +244,15 @@ impl App {
                 tray::MENU_QUIT => self.quit = true,
                 tray::MENU_UPDATE => self.on_update_key(),
                 tray::MENU_WIDGET => self.install_widget(),
+                tray::MENU_MIC => crate::mic::toggle(&self.shared),
+                tray::MENU_MIC_SETUP => {
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = crate::mic::install() {
+                            shared.log(format!("Mic setup: {e}"));
+                        }
+                    });
+                }
                 _ => {}
             }
         }
@@ -264,6 +283,9 @@ impl App {
             Row::Source => s.source_device_id = source,
             Row::Route => s.route = cycle(&OutputRoute::ALL, s.route, step),
             Row::Volume => s.volume = (s.volume as i32 + step * 8).clamp(0, 127) as u8,
+            Row::MicBoost => s.mic_boost_db = (s.mic_boost_db as i32 + step * 3)
+                .clamp(0, MAX_MIC_BOOST_DB as i32) as u8,
+            Row::EchoCancellation => s.echo_cancellation = !s.echo_cancellation,
             Row::AutoUpdate => s.auto_update = !s.auto_update,
         });
     }
@@ -288,6 +310,8 @@ impl App {
             }
             .into(),
             Row::Volume => format!("{} {}%", bar(s.volume as u32, 127), percent(s.volume, 127)),
+            Row::MicBoost => format!("{} +{} dB", bar(s.mic_boost_db.into(), MAX_MIC_BOOST_DB.into()), s.mic_boost_db),
+            Row::EchoCancellation => on_off(s.echo_cancellation),
             Row::AutoUpdate => on_off(s.auto_update),
         }
     }
@@ -433,6 +457,10 @@ impl App {
         };
 
         let error = match &status.last_error {
+            _ if status.mic_available && (status.mic_enabled || status.last_error.is_none()) => {
+                let message = if status.mic_message.is_empty() { "off" } else { &status.mic_message };
+                Line::styled(format!("M · Mic {message}"), Style::default().fg(if status.mic_enabled { GOOD } else { MUTED }))
+            }
             Some(err) => Line::styled(format!("! {err}"), Style::default().fg(BAD)),
             None => Line::default(),
         };
