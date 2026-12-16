@@ -4,13 +4,13 @@
 
 Use your DualSense / DualShock 4 speaker and headset jack wirelessly, without the official
 dongle. DualSound streams Windows audio over Bluetooth to the
-controller speaker or headset jack, from a small terminal UI that lives in the tray.
+controller speaker or headset jack, from a native egui window that minimizes to the tray.
 
 Made by **Northvector**.
 
 ## Features
 
-- **DualSense microphone over Bluetooth** (experimental, Windows x64) — press `M`
+- **Controller microphone over Bluetooth** (experimental, Windows x64) — press `M`
   to expose a separate Windows input for games and voice chat. See [Microphone](#microphone).
 - **Audio out over Bluetooth** — WASAPI loopback of any Windows playback device, Opus
   (2 × 200-byte CBR frames per `0x39` report, 21.333 ms pacing, 512→480 "ClockFix").
@@ -18,7 +18,8 @@ Made by **Northvector**.
   [DS4-Sound-Link](https://github.com/abh1shekbana/DS4-Sound-Link)) — 32 kHz capture,
   built-in SBC encoder (joint stereo, 8 subbands, 16 blocks, bitpool 48, 109-byte frames),
   4 frames per `0x17` report every 16 ms; route and volume through the `0x11` control
-  report, which is armed only while streaming. Speaker output is downmixed to mono. The
+  report, which is armed while streaming or recording from its headset microphone.
+  Speaker output is downmixed to mono. The
   "buffer length" setting only applies to the DualSense. The USB wireless adapter and
   USB cable already show up as a native Windows audio device.
 - **Automatic output switching** — in *Auto* the route follows the headset jack
@@ -27,9 +28,12 @@ Made by **Northvector**.
   speaker. Speaker / headset can also be forced.
 - **System tray** — minimizing the window (or `T` / `Esc`) hides it to the tray;
   left-click the tray icon to bring it back; right-click for stream / quit.
-- **Live controller view** — a drawing of the connected controller at the top of the window:
-  buttons light up as you press them, the speaker grille while audio plays on the speaker,
-  the jack while a headset is plugged in.
+- **Multiple controllers** — pair two or more DualSense, DualSense Edge or DualShock 4
+  controllers in Windows Bluetooth settings. Click **Start streaming** to play the same
+  source on all of them. Controllers can join and leave during playback. Volume and
+  route settings are shared. Auto follows each headset jack independently.
+- **Controller view** — each connection has a numbered entry with its model image,
+  connection and output status. USB devices use Windows audio directly.
 - **Game overlay** — `Ctrl+Alt+D` on the keyboard, or **PS + Triangle** on the controller,
   brings the window up on top of a game (borderless / windowed) with the focus, so the
   controller can change settings; the same shortcut hides it again. Exclusive-fullscreen
@@ -55,9 +59,11 @@ Made by **Northvector**.
    administrator prompt and keep the default installation folder. **Setup restarts
    USB 3.0 hubs**, so attached devices can temporarily disconnect. Restart Windows
    if prompted. Playback alone never requires this setup.
-2. Connect a DualSense or DualSense Edge over Bluetooth. Press **M** or check
-   **DualSense microphone** in the tray. A connected headset mic takes priority over
-   the controller's built-in mic. Playback can be on or off.
+2. Connect a DualSense, DualSense Edge, or DualShock 4 with a microphone-equipped
+   headset over Bluetooth. Press **M** or enable the microphone control. Only one
+   controller supplies the mic at a time; its number appears beside the control.
+   A connected DualSense headset mic takes priority over its built-in mic.
+   Playback can be on or off.
 3. Choose **DualSound Microphone** in Windows Sound input settings or in Discord or
    your game. Enable the mic before launching games that only list devices at startup.
    Check the Windows input meter while speaking. DualSound shows **waiting** until
@@ -65,19 +71,20 @@ Made by **Northvector**.
    a peak level when it delivers decoded audio to the USB host.
 4. Press **M** or the controller mute button to stop and remove the virtual microphone.
    Applications may switch to another input when it disappears. The mic stays off
-   after a disconnect or restart. The DualShock 4 mic is unsupported.
+   after a disconnect or restart.
 
 The x64 release embeds the signed [USBip 0.9.8.1 setup](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1)
 ([BSD license](mic/LICENSE-usbip.txt)). Its compact setup installs the USB host driver
 and command-line client. DualSound serves a USB Audio Class 1 microphone on a temporary
-loopback port, decoding the controller's Opus packets to 48 kHz mono PCM. No cable app
+loopback port, decoding DualSense Opus or DualShock 4 SBC/mSBC packets to 48 kHz mono PCM. No cable app
 or physical mic modification is needed. To uninstall, close DualSound and remove USBip
 in Windows Settings → Apps if no other software uses it.
 
 ### Mic boost and echo cancellation
 
-Select either setting with ↑/↓ and adjust it with ←/→. Changes take effect while the
-microphone is live. Both settings start off and are saved between sessions.
+Use the Mic boost slider and Echo cancellation checkbox for DualSense microphones.
+Both settings start off and are saved between sessions. DualShock 4 headset capture
+currently uses the headset's raw gain.
 
 - **Mic boost** raises the signal from 0 to +24 dB in 3 dB steps. Try +6 dB for a
   quiet voice. A soft limiter rounds off loud peaks. Lower the boost if the live
@@ -100,9 +107,7 @@ cargo build --release
 .\target\release\dualsound.exe
 ```
 
-Options: `--minimized` (start in the tray), `--no-conhost` (stay in the current terminal;
-Windows Terminal tabs cannot be hidden, so by default the app reopens itself in a classic
-console window).
+Use `--minimized` or select **Start in tray** to launch hidden.
 
 ## Xbox Game Bar widget
 
@@ -149,9 +154,9 @@ running copies pick it up through auto update. The icon is drawn by
 
 ## Keys
 
-`↑↓` select · `←→`/`Enter` change · `S` stream · `M` microphone · `L` show/hide log · `U` update ·
+`Tab` / `Shift+Tab` focus · `←→` adjust · `Enter` activate · `S` stream · `M` microphone · `L` show/hide log · `U` update ·
 `Ctrl+Alt+D` overlay · `T`/`Esc` to tray · `Q` quit
 
 The controller works too, while the window is in front (in a game it does nothing here):
-D-pad or left stick select/change (hold to repeat) · Cross change · Triangle stream ·
+D-pad or left stick up/down moves focus, left/right adjusts sliders · Cross activates · Triangle stream ·
 Circle to tray. PS + Triangle toggles the overlay at any time.

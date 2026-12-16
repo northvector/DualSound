@@ -2,7 +2,7 @@
 name = "dualsound"
 version = "0.2.0"
 edition = "2021"
-description = "DualSense / DualShock 4 Bluetooth audio router (speaker, headset jack) with a terminal UI"
+description = "DualSense / DualShock 4 Bluetooth audio router (speaker, headset jack) with a native egui interface"
 license = "MIT"
 authors = ["Northvector"]
 repository = "https://github.com/northvector/DualSound"
@@ -16,12 +16,14 @@ path = "src/main.rs"
 aec3 = "0.5.0"
 anyhow = "1"
 crossbeam-channel = "0.5"
-crossterm = "0.29"
 dirs = "7"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+image = { version = "0.25", default-features = false, features = ["png","webp"] }
+nanoaudio-core = "0.1"
+nanoaudio-sbc = "0.1"
 opus1 = "0.3"
 parking_lot = "0.13"
-ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tray-icon = "0.28"

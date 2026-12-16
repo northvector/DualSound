@@ -1,22 +1,20 @@
-//! DualSound: streams Windows audio to a Bluetooth DualSense (speaker or headset
-//! jack, switched automatically), from a terminal UI that minimizes to the system tray.
+#![windows_subsystem = "windows"]
 
+mod api;
 mod audio;
 mod console;
 mod ds4;
 mod engine;
+mod gui;
 mod mic;
 mod mic_dsp;
-mod usb_mic;
 mod protocol;
 mod sbc;
 mod settings;
 mod shared;
 mod tray;
-mod tui;
 mod update;
-mod art;
-mod api;
+mod usb_mic;
 mod widget;
 
 use shared::Shared;
@@ -25,14 +23,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-DualSound - Bluetooth audio router for the DualSense controller
+DualSound - Bluetooth audio router for DualSense and DualShock 4 controllers
 
-USAGE: dualsound [--minimized] [--no-conhost] [--install-widget] [--install-mic]
+USAGE: dualsound [--minimized] [--install-widget] [--install-mic]
 
 By Northvector - https://github.com/northvector/DualSound
 
   --minimized        start hidden in the system tray
-  --no-conhost       stay in the current terminal (Windows Terminal cannot hide to the tray)
   --install-widget   install the bundled Xbox Game Bar widget (asks for administrator rights)
   --install-mic      launch USBip driver setup (administrator rights, restarts USB hubs)
 
@@ -44,6 +41,11 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--help") || has("-h") {
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(
+                windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
         print!("{HELP}");
         return Ok(());
     }
@@ -52,10 +54,6 @@ fn main() -> anyhow::Result<()> {
     }
     if has("--install-mic") {
         return mic::install();
-    }
-
-    if !has("--no-conhost") && console::needs_conhost_relaunch() && console::relaunch_in_conhost() {
-        return Ok(());
     }
 
     let instance = if has("--after-update") {
@@ -70,8 +68,6 @@ fn main() -> anyhow::Result<()> {
 
     update::cleanup_old();
     audio::com_init();
-    console::set_title();
-    console::disable_quick_edit();
 
     let settings = settings::load();
     let shared = Arc::new(Shared::new(settings.clone()));
@@ -80,7 +76,6 @@ fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         settings::settings_path().display()
     ));
-    console::install_close_handler(shared.clone());
 
     let _engine = engine::spawn(shared.clone());
     let tray = tray::spawn(shared.clone());
@@ -90,11 +85,10 @@ fn main() -> anyhow::Result<()> {
         shared.log(format!("Could not register the dualsound: link: {err}"));
     }
 
-    if settings.start_minimized || has("--minimized") {
-        console::hide();
-    }
-
-    let result = tui::run(shared.clone());
+    let result = gui::run(
+        shared.clone(),
+        settings.start_minimized || has("--minimized"),
+    );
 
     shared.quit.store(true, Ordering::Release);
     let end = Instant::now() + Duration::from_secs(3);

@@ -121,7 +121,10 @@ fn check_and_install(shared: &Shared) -> anyhow::Result<UpdateState> {
         anyhow::bail!("release download is too large");
     }
 
-    shared.log(format!("Downloading update {latest} from {}", asset.browser_download_url));
+    shared.log(format!(
+        "Downloading update {latest} from {}",
+        asset.browser_download_url
+    ));
     *shared.update.lock() = UpdateState::Downloading(latest.clone());
     let bytes = agent
         .get(&asset.browser_download_url)
@@ -134,7 +137,9 @@ fn check_and_install(shared: &Shared) -> anyhow::Result<UpdateState> {
         anyhow::bail!("downloaded file is not a Windows program");
     }
     install(&bytes)?;
-    shared.log(format!("Update {latest} installed; it starts on the next launch"));
+    shared.log(format!(
+        "Update {latest} installed; it starts on the next launch"
+    ));
     Ok(UpdateState::Ready(latest))
 }
 
@@ -175,7 +180,6 @@ pub fn restart() -> anyhow::Result<()> {
     std::process::Command::new(exe)
         .args(args)
         .arg("--after-update")
-        .env_remove(crate::console::CHILD_ENV)
         .creation_flags(DETACHED_PROCESS)
         .spawn()?;
     Ok(())
@@ -186,7 +190,10 @@ fn short_error(err: &anyhow::Error) -> String {
     if text.contains("404") {
         "no release published yet".into()
     } else if text.len() > 60 {
-        format!("{}…", &text[..text.char_indices().nth(59).map_or(text.len(), |(i, _)| i)])
+        format!(
+            "{}…",
+            &text[..text.char_indices().nth(59).map_or(text.len(), |(i, _)| i)]
+        )
     } else {
         text
     }

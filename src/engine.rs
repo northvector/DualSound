@@ -1,10 +1,10 @@
 //! Controller connection and audio routing engine.
 //!
-//! One supervisor thread finds the controller, then runs a session until it disconnects:
+//! The supervisor scans continuously. Each Bluetooth path gets an independent session:
 //! * reader thread: input reports -> headset-jack status + controller buttons;
 //! * writer thread: queued output reports -> HID;
 //! * loopback thread (while streaming): Windows mix -> PCM ring;
-//! * the supervisor itself paces the audio reports: DualSense `0x39` (Opus) every
+//! * the session thread paces the audio reports: DualSense `0x39` (Opus) every
 //!   21.333 ms, DualShock 4 `0x17` (SBC) every 16 ms.
 
 use crate::audio::{self, SampleRing, Worker};
@@ -12,7 +12,7 @@ use crate::ds4;
 use crate::protocol::{self, AudioState, Model, ReportBuilder};
 use crate::sbc;
 use crate::settings::{OutputRoute, Settings};
-use crate::shared::{ControllerInfo, Shared, Stats};
+use crate::shared::{Shared, Stats};
 use anyhow::{anyhow, Context, Result};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use hidapi::{BusType, HidApi, HidDevice};
@@ -38,7 +38,7 @@ pub fn spawn(shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
             raise_thread_priority();
             let _timer = TimerResolution::new();
             supervise(&shared);
-            shared.status.lock().controller = None;
+
             shared.engine_stopped.store(true, Ordering::Release);
         })
         .expect("failed to spawn engine thread")
@@ -48,13 +48,13 @@ struct FoundController {
     path: CString,
     bluetooth: bool,
     model: Model,
-    name: String,
 }
 
 fn supervise(shared: &Arc<Shared>) {
     let mut api: Option<HidApi> = None;
-    let mut announced_usb = false;
-    let mut announced_waiting = false;
+    let mut sessions = std::collections::HashMap::<CString, std::thread::JoinHandle<()>>::new();
+    let mut usb = std::collections::HashMap::new();
+    let mut next_id = 0;
     while !shared.quitting() {
         if api.is_none() {
             HidApi::disable_device_discovery();
@@ -68,45 +68,51 @@ fn supervise(shared: &Arc<Shared>) {
             }
         }
         let hid = api.as_mut().unwrap();
-        match find_controller(hid) {
-            Some(found) if found.bluetooth => {
-                announced_usb = false;
-                announced_waiting = false;
-                shared.log(format!("Controller found: {} (Bluetooth)", found.name));
-                if let Err(err) = run_session(shared, hid, &found) {
-                    shared.log(format!("Session ended: {err:#}"));
-                    shared.status.lock().last_error = Some(err.to_string());
-                } else {
-                    shared.log("Controller disconnected");
+        sessions.retain(|_, handle| !handle.is_finished());
+        if let Ok(found) = find_controllers(hid) {
+            usb.retain(|path, id| {
+                let present = found.iter().any(|c| !c.bluetooth && &c.path == path);
+                if !present {
+                    shared.status.lock().disconnect(*id);
                 }
-                shared.status.lock().controller = None;
-                sleep_unless_quit(shared, Duration::from_secs(1));
-            }
-            Some(found) => {
-                if !announced_usb {
-                    shared.log(
-                        "Controller is connected over USB: Windows already exposes its speaker, \
-                         and headset jack as a native audio device. Connect over \
-                         Bluetooth to use this app.",
-                    );
-                    announced_usb = true;
+                present
+            });
+            for device in found {
+                if sessions.contains_key(&device.path) || usb.contains_key(&device.path) {
+                    continue;
                 }
-                shared.status.lock().controller = Some(ControllerInfo {
-                    name: found.name,
-                    bluetooth: false,
-                    headphones_plugged: false,
-                });
-                sleep_unless_quit(shared, Duration::from_secs(2));
-            }
-            None => {
-                if !announced_waiting {
-                    shared.log("Waiting for a DualSense or DualShock 4 connected over Bluetooth...");
-                    announced_waiting = true;
+                next_id += 1;
+                let id = next_id;
+                if !device.bluetooth {
+                    shared.status.lock().connect(id, device.model, false);
+                    usb.insert(device.path, id);
+                    continue;
                 }
-                shared.status.lock().controller = None;
-                sleep_unless_quit(shared, Duration::from_secs(2));
+                let shared = shared.clone();
+                sessions.insert(
+                    device.path.clone(),
+                    std::thread::spawn(move || {
+                        audio::com_init();
+                        raise_thread_priority();
+                        let result = HidApi::new()
+                            .map_err(anyhow::Error::from)
+                            .and_then(|api| run_session(&shared, &api, &device, id));
+                        shared.status.lock().disconnect(id);
+                        if let Err(err) = result {
+                            shared.log(format!("{} #{id}: {err:#}", device.model.name()));
+                            shared.status.lock().last_error =
+                                Some(format!("{}: {err:#}", device.model.name()));
+                        } else {
+                            shared.log(format!("Controller #{id} disconnected"));
+                        }
+                    }),
+                );
             }
         }
+        sleep_unless_quit(shared, Duration::from_secs(2));
+    }
+    for handle in sessions.into_values() {
+        let _ = handle.join();
     }
 }
 
@@ -117,35 +123,78 @@ fn sleep_unless_quit(shared: &Shared, duration: Duration) {
     }
 }
 
-fn find_controller(api: &mut HidApi) -> Option<FoundController> {
-    api.reset_devices().ok()?;
-    api.add_devices(protocol::VENDOR_ID, 0).ok()?;
-    let mut best: Option<FoundController> = None;
-    for info in api.device_list() {
-        if info.vendor_id() != protocol::VENDOR_ID {
-            continue;
+fn find_controllers(api: &mut HidApi) -> Result<Vec<FoundController>> {
+    api.reset_devices()?;
+    api.add_devices(protocol::VENDOR_ID, 0)?;
+    Ok(api
+        .device_list()
+        .filter(|info| {
+            info.vendor_id() == protocol::VENDOR_ID
+                && (info.usage_page() == 0 || (info.usage_page() == 1 && info.usage() == 5))
+        })
+        .filter_map(|info| {
+            Some(FoundController {
+                model: Model::from_product(info.product_id())?,
+                path: info.path().to_owned(),
+                bluetooth: matches!(info.bus_type(), BusType::Bluetooth),
+            })
+        })
+        .collect())
+}
+
+// A virtual output is a process-wide choice. Wait for old captures to drain
+// before opening a different source, including the Windows default.
+#[derive(Default)]
+pub struct Routing {
+    users: usize,
+    source: Option<String>,
+    restore: Option<String>,
+}
+struct RouteLease(Arc<Shared>);
+impl RouteLease {
+    fn acquire(shared: &Arc<Shared>, source: &Option<String>) -> Option<Self> {
+        let mut routing = shared.routing.lock();
+        if routing.users != 0 && &routing.source != source {
+            return None;
         }
-        let Some(model) = Model::from_product(info.product_id()) else {
-            continue;
-        };
-        let bluetooth = matches!(info.bus_type(), BusType::Bluetooth);
-        let candidate = FoundController {
-            path: info.path().to_owned(),
-            bluetooth,
-            model,
-            // Over Bluetooth both families report the generic "Wireless Controller".
-            name: model.name().to_string(),
-        };
-        if bluetooth {
-            return Some(candidate);
+        if routing.users == 0 {
+            routing.source = source.clone();
+            if let Some(id) = source.as_deref().filter(|id| audio::is_virtual_render(id)) {
+                if let Some(previous) = audio::default_output_id().filter(|p| p != id) {
+                    match audio::set_default_device(id) {
+                        Ok(()) => routing.restore = Some(previous),
+                        Err(err) => {
+                            shared.log(format!("Could not change the default output: {err}"))
+                        }
+                    }
+                }
+            }
         }
-        best.get_or_insert(candidate);
+        routing.users += 1;
+        Some(Self(shared.clone()))
     }
-    best
+}
+impl Drop for RouteLease {
+    fn drop(&mut self) {
+        let mut routing = self.0.routing.lock();
+        routing.users -= 1;
+        if routing.users == 0 {
+            if let Some(previous) = routing.restore.take() {
+                if audio::default_output_id() == routing.source {
+                    if let Err(err) = audio::set_default_device(&previous) {
+                        self.0
+                            .log(format!("Could not restore the default output: {err}"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Connection-wide shared flags between the session and its I/O threads.
 struct Link {
+    id: u64,
+    stats: Stats,
     alive: AtomicBool,
     headphones: AtomicBool,
     external_mic: AtomicBool,
@@ -174,7 +223,7 @@ struct Stream {
     /// Capture sample rate.
     rate: usize,
     source_id: Option<String>,
-    restore_default: Option<String>,
+    _route: RouteLease,
     clock: PacketClock,
     codec: Codec,
     input: Vec<f32>,
@@ -186,6 +235,7 @@ struct Session<'a> {
     model: Model,
     link: Arc<Link>,
     tx: Sender<Vec<u8>>,
+    pending_writes: Receiver<Vec<u8>>,
     builder: ReportBuilder,
     ds4_builder: ds4::AudioReportBuilder,
     applied: Option<AudioState>,
@@ -194,9 +244,13 @@ struct Session<'a> {
     stream_retry_at: Option<Instant>,
 }
 
-fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> Result<()> {
-    let reader = api.open_path(&found.path).context("open controller (read)")?;
-    let writer = api.open_path(&found.path).context("open controller (write)")?;
+fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController, id: u64) -> Result<()> {
+    let reader = api
+        .open_path(&found.path)
+        .context("open controller (read)")?;
+    let writer = api
+        .open_path(&found.path)
+        .context("open controller (write)")?;
 
     // Reading the Bluetooth calibration feature report (0x05 on both families) switches
     // input to full reports (DualSense 0x31, DualShock 4 0x11).
@@ -204,8 +258,11 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
     feature[0] = 0x05;
     let _ = reader.get_feature_report(&mut feature);
 
-    shared.stats.reset();
+    shared.log(format!("{} #{id} connected", found.model.name()));
+    shared.status.lock().connect(id, found.model, true);
     let link = Arc::new(Link {
+        id,
+        stats: Stats::default(),
         alive: AtomicBool::new(true),
         headphones: AtomicBool::new(false),
         external_mic: AtomicBool::new(false),
@@ -214,24 +271,15 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
     let (tx, rx) = bounded::<Vec<u8>>(WRITE_QUEUE);
 
     let reader_thread = spawn_reader(reader, found.model, link.clone(), shared.clone());
-    let writer_thread = spawn_writer(writer, rx, link.clone(), shared.clone());
+    let writer_thread = spawn_writer(writer, rx.clone(), link.clone(), shared.clone());
 
-    {
-        let mut status = shared.status.lock();
-        status.mic_available = !found.model.is_ds4();
-        status.controller = Some(ControllerInfo {
-            name: found.name.clone(),
-            bluetooth: true,
-            headphones_plugged: false,
-        });
-        status.last_error = None;
-    }
-
+    shared.status.lock().last_error = None;
     let mut session = Session {
         shared,
         model: found.model,
         link: link.clone(),
         tx,
+        pending_writes: rx,
         builder: ReportBuilder::new(64),
         ds4_builder: ds4::AudioReportBuilder::new(),
         applied: None,
@@ -246,14 +294,6 @@ fn run_session(shared: &Arc<Shared>, api: &HidApi, found: &FoundController) -> R
     drop(session);
     let _ = reader_thread.join();
     let _ = writer_thread.join();
-    {
-        let mut status = shared.status.lock();
-        status.streaming = false;
-        status.mic_available = false;
-        status.mic_enabled = false;
-        status.mic_message.clear();
-        status.source_name = None;
-    }
     result
 }
 
@@ -266,12 +306,16 @@ fn spawn_reader(
     std::thread::Builder::new()
         .name("hid-reader".into())
         .spawn(move || {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; 600];
             let mut buttons = 0;
+            let mut ds4_mic = crate::mic::Ds4Decoder::new();
             while link.alive.load(Ordering::Acquire) {
                 match device.read_timeout(&mut buf, 100) {
                     Ok(0) => {}
                     Ok(n) => {
+                        if model.is_ds4() && link.frames.ready.load(Ordering::Acquire) {
+                            ds4_mic.push_report(&link.frames, &buf[..n]);
+                        }
                         if !model.is_ds4() {
                             if let Some(packet) = protocol::mic_packet(&buf[..n]) {
                                 if link.frames.ready.load(Ordering::Acquire) {
@@ -289,10 +333,17 @@ fn spawn_reader(
                             }
                             let previous = buttons;
                             buttons = protocol::decode_buttons(&input.pad, buttons);
-                            shared.set_pad_buttons(buttons);
+                            let pressed = buttons & !previous;
+                            if buttons & protocol::BTN_PS != 0 {
+                                if pressed & protocol::BTN_TRIANGLE != 0 {
+                                    shared.overlay_requested.store(true, Ordering::Release);
+                                }
+                            } else if pressed != 0 {
+                                let _ = shared.pad_tx.try_send(pressed);
+                            }
                             if buttons & !previous & protocol::BTN_MUTE != 0 {
                                 let mut status = shared.status.lock();
-                                if status.mic_enabled {
+                                if status.mic_enabled && status.mic_owner == Some(link.id) {
                                     status.mic_enabled = false;
                                     status.mic_message.clear();
                                 } else {
@@ -310,7 +361,6 @@ fn spawn_reader(
                     }
                 }
             }
-            shared.set_pad_buttons(0);
         })
         .expect("failed to spawn HID reader")
 }
@@ -337,7 +387,7 @@ fn spawn_writer(
         .name("hid-writer".into())
         .spawn(move || {
             raise_thread_priority();
-            let stats = &shared.stats;
+            let stats = &link.stats;
             while link.alive.load(Ordering::Acquire) {
                 let report = match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(r) => r,
@@ -371,8 +421,8 @@ impl Session<'_> {
             .send_timeout(report, Duration::from_secs(1))
             .map_err(|_| anyhow!("controller stopped accepting reports"))?;
         let depth = self.tx.len() as u64;
-        self.shared.stats.queue_depth.store(depth, Ordering::Relaxed);
-        Stats::max(&self.shared.stats.queue_max, depth);
+        self.link.stats.queue_depth.store(depth, Ordering::Relaxed);
+        Stats::max(&self.link.stats.queue_max, depth);
         Ok(())
     }
 
@@ -381,6 +431,7 @@ impl Session<'_> {
         let mut settings = Settings::default();
         let mut last_jack: Option<bool> = None;
         let mut next_mic_status = Instant::now();
+        let mut next_ds4_mic_refresh = Instant::now();
 
         while self.alive() {
             if self.shared.settings_generation() != generation {
@@ -401,7 +452,7 @@ impl Session<'_> {
                     });
                 }
                 last_jack = Some(jack);
-                if let Some(c) = self.shared.status.lock().controller.as_mut() {
+                if let Some(c) = self.shared.status.lock().controllers.get_mut(&self.link.id) {
                     c.headphones_plugged = jack;
                 }
             }
@@ -411,21 +462,33 @@ impl Session<'_> {
                 OutputRoute::Headset => true,
             };
 
+            let was_streaming = self.stream.is_some();
             self.sync_stream(&settings)?;
-            let enabled = self.shared.status.lock().mic_enabled;
+            let playing = self.stream.is_some();
+            let ds4 = self.model.is_ds4();
+            let enabled = {
+                let status = self.shared.status.lock();
+                status.mic_enabled && status.mic_owner == Some(self.link.id)
+            };
             if enabled && self.mic.as_ref().is_none_or(Worker::finished) {
-                self.mic = Some(crate::mic::start(self.shared.clone(), self.link.frames.clone()));
+                self.mic = Some(crate::mic::start(
+                    self.shared.clone(),
+                    self.link.frames.clone(),
+                    ds4,
+                ));
             } else if !enabled {
                 self.mic = None;
             }
+            // A DS4 headset can start delivering microphone reports only after arming.
+            // Each session only arms while its explicitly enabled USB capture endpoint is ready.
             let mic = (enabled && self.link.frames.ready.load(Ordering::Acquire))
-                .then(|| self.link.external_mic.load(Ordering::Relaxed));
+                .then(|| ds4 || self.link.external_mic.load(Ordering::Relaxed));
             let mic_changed = self.builder.mic != mic;
             self.builder.mic = mic;
-            if !self.model.is_ds4() {
+            if !ds4 {
                 self.link.frames.processing.configure(
                     settings.mic_boost_db,
-                    settings.echo_cancellation && mic.is_some() && self.stream.is_some(),
+                    settings.echo_cancellation && mic.is_some() && playing,
                     mic_changed || self.applied.is_none_or(|s| s.headset != headset),
                 );
             }
@@ -439,30 +502,61 @@ impl Session<'_> {
 
             let desired = AudioState {
                 headset,
-                volume: settings.volume,
+                volume: if ds4 && !playing { 0 } else { settings.volume },
                 // The mute button light shows that audio streams to the controller.
-                mute_led: !self.model.is_ds4() && self.stream.is_some() && mic.is_none(),
+                mute_led: !ds4 && playing && mic.is_none(),
             };
-            // The DualShock 4 control report arms its audio path: only send it while streaming.
-            let ds4_idle = self.model.is_ds4() && self.stream.is_none();
-            if !ds4_idle && (self.applied != Some(desired) || mic_changed) {
-                if let Some(previous) = self.applied {
-                    if previous.headset != desired.headset {
-                        self.shared.log(if desired.headset {
-                            "Audio output switched to the headset jack"
-                        } else {
-                            "Audio output switched to the controller speaker"
-                        });
+            let ds4_idle = ds4 && !playing && mic.is_none();
+            let ds4_refresh = ds4 && mic.is_some() && Instant::now() >= next_ds4_mic_refresh;
+            let route_changed = self.applied.is_some_and(|s| s.headset != headset);
+            if ds4 && (route_changed || mic_changed) {
+                self.discard_ds4_writes();
+            }
+            if ds4_idle {
+                if let Some(state) = self.applied {
+                    self.send(ds4::control_report(&state, false, false))?;
+                    self.applied = None;
+                }
+            } else if self.applied != Some(desired)
+                || mic_changed
+                || ds4_refresh
+                || (ds4 && was_streaming != playing)
+            {
+                if route_changed {
+                    if let Some(Stream {
+                        codec: Codec::Sbc { encoder, .. },
+                        ring,
+                        primed,
+                        ..
+                    }) = &mut self.stream
+                    {
+                        ring.discard(usize::MAX);
+                        encoder.reset();
+                        *primed = false;
                     }
+                    self.shared.log(if headset {
+                        "Audio output switched to the headset jack"
+                    } else {
+                        "Audio output switched to the controller speaker"
+                    });
                 }
                 let report = self.state_report(&desired);
                 self.send(report)?;
-                if mic_changed {
+                if mic_changed && !ds4 {
                     let report = self.builder.mic_control();
                     self.send(report)?;
                 }
                 self.applied = Some(desired);
-                self.shared.status.lock().active_headset = headset;
+                if ds4 && mic.is_some() {
+                    next_ds4_mic_refresh = Instant::now() + Duration::from_secs(1);
+                }
+                self.shared
+                    .status
+                    .lock()
+                    .controllers
+                    .get_mut(&self.link.id)
+                    .unwrap()
+                    .active_headset = headset;
             }
 
             if self.stream.is_some() {
@@ -496,10 +590,16 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The report that sets route and volume: DualSense `0x32`, DualShock 4 `0x11` (armed).
+    fn discard_ds4_writes(&self) {
+        // The next control report replaces the queued DS4 state. The writer
+        // finishes any in-flight write before sending that control report.
+        while self.pending_writes.try_recv().is_ok() {}
+    }
+
+    /// The report that sets route and volume: DualSense `0x32`, DualShock 4 `0x11`.
     fn state_report(&mut self, state: &AudioState) -> Vec<u8> {
         if self.model.is_ds4() {
-            ds4::control_report(state, true)
+            ds4::control_report(state, self.stream.is_some(), self.builder.mic.is_some())
         } else {
             self.builder.state_report(state)
         }
@@ -511,7 +611,12 @@ impl Session<'_> {
                 encoder: Box::new(sbc::Encoder::new()),
                 frames: [[0; sbc::FRAME_BYTES]; ds4::FRAMES_PER_REPORT],
             };
-            (codec, ds4::SAMPLE_RATE, ds4::REPORT_PERIOD_MS, ds4::PCM_FRAMES_PER_REPORT)
+            (
+                codec,
+                ds4::SAMPLE_RATE,
+                ds4::REPORT_PERIOD_MS,
+                ds4::PCM_FRAMES_PER_REPORT,
+            )
         } else {
             let mut encoder = Box::new(
                 opus1::OpusEncoder::new(
@@ -540,24 +645,16 @@ impl Session<'_> {
             )
         };
 
-        // A virtual cable as source: route all Windows audio into it while streaming.
-        let mut restore_default = None;
-        if let Some(id) = settings.source_device_id.as_deref().filter(|id| audio::is_virtual_render(id)) {
-            let previous = audio::default_output_id();
-            if previous.as_deref() != Some(id) {
-                match audio::set_default_device(id) {
-                    Ok(()) => {
-                        self.shared.log("Source set as the Windows default output");
-                        restore_default = previous;
-                    }
-                    Err(err) => self.shared.log(format!("Could not change the default output: {err}")),
-                }
-            }
-        }
-
+        let Some(route) = RouteLease::acquire(self.shared, &settings.source_device_id) else {
+            return Ok(());
+        };
         let ring = Arc::new(SampleRing::new(samples_for_ms(rate, 1000)));
-        let capture =
-            audio::spawn_loopback(settings.source_device_id.clone(), rate, ring.clone(), self.shared.clone());
+        let capture = audio::spawn_loopback(
+            settings.source_device_id.clone(),
+            rate,
+            ring.clone(),
+            self.shared.clone(),
+        );
         let source_name = audio::device_name(settings.source_device_id.as_deref())
             .unwrap_or_else(|| "Windows default output".into());
 
@@ -587,37 +684,32 @@ impl Session<'_> {
             ring,
             rate,
             source_id: settings.source_device_id.clone(),
-            restore_default,
+            _route: route,
             clock: PacketClock::new(period_ms),
             codec,
             input: vec![0.0; input_frames * protocol::CHANNELS],
             primed: false,
         });
-        self.shared.log(format!("Streaming \"{source_name}\" to the controller"));
+        self.shared
+            .log(format!("Streaming \"{source_name}\" to the controller"));
         let mut status = self.shared.status.lock();
-        status.streaming = true;
-        status.source_name = Some(source_name);
+        status.controllers.get_mut(&self.link.id).unwrap().source = Some(source_name);
         status.last_error = None;
         Ok(())
     }
 
     fn stop_stream(&mut self) {
         if let Some(stream) = self.stream.take() {
-            if let Some(previous) = &stream.restore_default {
-                match audio::set_default_device(previous) {
-                    Ok(()) => self.shared.log("Previous Windows default output restored"),
-                    Err(err) => self.shared.log(format!("Could not restore the default output: {err}")),
-                }
+            if self.model.is_ds4() {
+                self.discard_ds4_writes();
             }
             drop(stream);
-            if self.model.is_ds4() {
-                // Disarm the audio path; the next stream re-arms it.
-                if let Some(state) = self.applied.take() {
-                    let _ = self.send(ds4::control_report(&state, false));
-                }
-            } else if let Some(applied) = self.applied {
+            if let Some(applied) = self.applied.filter(|_| !self.model.is_ds4()) {
                 // Turn the mute button light off, also when the app is quitting.
-                let state = AudioState { mute_led: false, ..applied };
+                let state = AudioState {
+                    mute_led: false,
+                    ..applied
+                };
                 let report = self.builder.state_report(&state);
                 if self.send(report).is_ok() {
                     self.applied = Some(state);
@@ -625,13 +717,12 @@ impl Session<'_> {
             }
             self.shared.log("Streaming stopped");
             let mut status = self.shared.status.lock();
-            status.streaming = false;
-            status.source_name = None;
+            status.controllers.get_mut(&self.link.id).unwrap().source = None;
         }
     }
 
     fn stream_tick(&mut self, headset: bool) -> Result<()> {
-        let stats = &self.shared.stats;
+        let stats = &self.link.stats;
         let stream = self.stream.as_mut().unwrap();
         let rate = stream.rate;
         let target = samples_for_ms(rate, PCM_TARGET_MS);
@@ -690,12 +781,14 @@ impl Session<'_> {
                 for (pcm, frame) in stream.input.chunks_exact(chunk).zip(frames.iter_mut()) {
                     encoder.encode(pcm, frame);
                 }
-                self.ds4_builder.audio_report(frames, headset).to_vec()
+                self.ds4_builder
+                    .audio_report(frames, headset, self.builder.mic.is_some())
+                    .to_vec()
             }
         };
 
         stream.clock.wait();
-        if self.builder.mic.is_some() {
+        if !self.model.is_ds4() && self.builder.mic.is_some() {
             // Use the 48 kHz playback timeline before the controller's 512-to-480 ClockFix.
             self.link.frames.processing.render(&stream.input);
         }
@@ -709,14 +802,23 @@ impl Session<'_> {
 
     fn shutdown(&mut self) {
         self.mic = None;
-        if self.builder.mic.take().is_some() {
-            let report = self.builder.mic_control();
-            let _ = self.send(report);
+        if self.model.is_ds4() {
+            self.stop_stream();
+            self.discard_ds4_writes();
+            if let Some(state) = self.applied.take() {
+                let _ = self.send(ds4::control_report(&state, false, false));
+            }
+        } else {
+            if self.builder.mic.take().is_some() {
+                let report = self.builder.mic_control();
+                let _ = self.send(report);
+            }
+            self.stop_stream();
         }
-        self.stop_stream();
         // Give the writer a moment to flush the final reports.
         let end = Instant::now() + Duration::from_millis(300);
-        while !self.tx.is_empty() && Instant::now() < end && self.link.alive.load(Ordering::Acquire) {
+        while !self.tx.is_empty() && Instant::now() < end && self.link.alive.load(Ordering::Acquire)
+        {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -726,7 +828,11 @@ fn samples_to_us(rate: usize, samples: usize) -> u64 {
     (samples as u64 * 1_000_000) / (rate * protocol::CHANNELS) as u64
 }
 
-fn encode_frame(encoder: &mut opus1::OpusEncoder, pcm: &[f32], out: &mut [u8; protocol::OPUS_PACKET_BYTES]) -> Result<()> {
+fn encode_frame(
+    encoder: &mut opus1::OpusEncoder,
+    pcm: &[f32],
+    out: &mut [u8; protocol::OPUS_PACKET_BYTES],
+) -> Result<()> {
     out.fill(0);
     let n = encoder
         .encode(pcm, protocol::FRAMES_PER_OPUS, out)
@@ -790,8 +896,26 @@ impl Drop for TimerResolution {
 }
 
 fn raise_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_switch_waits_for_last_session() {
+        let shared = Arc::new(Shared::new(Settings::default()));
+        let first = RouteLease::acquire(&shared, &None).unwrap();
+        let second = RouteLease::acquire(&shared, &None).unwrap();
+        drop(first);
+        assert!(RouteLease::acquire(&shared, &Some("other".into())).is_none());
+        assert_eq!(shared.routing.lock().users, 1);
+        drop(second);
+        assert_eq!(shared.routing.lock().users, 0);
     }
 }

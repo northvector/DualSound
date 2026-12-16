@@ -77,6 +77,10 @@ impl Encoder {
     }
 
 
+    pub fn reset(&mut self) {
+        self.history.fill([0.0; 80]);
+    }
+
     /// Encodes 128 interleaved stereo frames (`pcm`, 256 samples in the ±1.0 range).
     pub fn encode(&mut self, pcm: &[f32], out: &mut [u8; FRAME_BYTES]) {
         debug_assert_eq!(pcm.len(), FRAME_SAMPLES * CHANNELS);

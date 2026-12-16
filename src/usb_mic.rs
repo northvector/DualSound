@@ -1,6 +1,6 @@
 //! One local USB Audio Class 1 capture device, imported by usbip-win2.
 //! Wire format: https://docs.kernel.org/usb/usbip_protocol.html
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,10 +89,12 @@ pub fn serve(
     connected: impl FnOnce(),
     mut pcm: impl FnMut() -> [i16; 48],
 ) -> Result<()> {
+    // On Windows, accept inherits non-blocking mode from the listener.
+    socket.set_nonblocking(false)?;
     socket.set_nodelay(true)?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
-    import(&mut socket, id)?;
+    import(&mut socket, id).context("USB/IP microphone handshake failed")?;
     connected();
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut alt = 0;

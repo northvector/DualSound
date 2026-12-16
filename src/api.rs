@@ -99,7 +99,13 @@ fn read_request(stream: &mut TcpStream) -> anyhow::Result<Request> {
             _ => {}
         }
     }
-    Ok(Request { method, path: path.to_string(), query, host_ok, marked })
+    Ok(Request {
+        method,
+        path: path.to_string(),
+        query,
+        host_ok,
+        marked,
+    })
 }
 
 fn handle(shared: &Shared, mut stream: TcpStream) -> anyhow::Result<()> {
@@ -132,23 +138,24 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> anyhow::Result<()> {
 
 fn status(shared: &Shared) -> serde_json::Value {
     let status = shared.status.lock().clone();
+    let primary = status
+        .controllers
+        .iter()
+        .max_by_key(|(_, c)| (c.source.is_some(), c.bluetooth));
+    let streaming = primary.map(|(_, c)| c).filter(|c| c.source.is_some());
     let settings = shared.settings();
     json!({
         "app": "DualSound",
         "version": crate::update::VERSION,
         "author": "Northvector",
-        "controller": status.controller.as_ref().map(|c| json!({
-            "name": c.name,
-            "bluetooth": c.bluetooth,
-            "headset": c.headphones_plugged,
-        })),
-        "streaming": status.streaming,
-        "output": if status.streaming {
-            Some(if status.active_headset { "headset" } else { "speaker" })
-        } else {
-            None
-        },
-        "source": status.source_name,
+        "controller": primary.map(|(_,c)| json!({"name":c.model.name(),"bluetooth":c.bluetooth,"headset":c.headphones_plugged})),
+        "streaming": streaming.is_some(),
+        "output": streaming.map(|c| if c.active_headset {"headset"} else {"speaker"}),
+        "source": streaming.and_then(|c|c.source.as_ref()),
+        "controllers": status.controllers.iter().map(|(id,c)| json!({
+            "id":id,"name":c.model.name(),"bluetooth":c.bluetooth,"headset":c.headphones_plugged,
+            "streaming":c.source.is_some(),"output":c.source.as_ref().map(|_|if c.active_headset {"headset"} else {"speaker"})
+        })).collect::<Vec<_>>(),
         "error": status.last_error,
         "settings": {
             "streaming": settings.streaming_enabled,
@@ -224,7 +231,9 @@ pub fn register_protocol() -> anyhow::Result<()> {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &HSTRING::from(key),
-                name.as_ref().map_or(windows::core::PCWSTR::null(), |n| windows::core::PCWSTR(n.as_ptr())),
+                name.as_ref().map_or(windows::core::PCWSTR::null(), |n| {
+                    windows::core::PCWSTR(n.as_ptr())
+                }),
                 REG_SZ.0,
                 Some(data.as_ptr().cast()),
                 (data.len() * 2) as u32,
@@ -264,19 +273,46 @@ mod tests {
     }
 
     #[test]
+    fn status_lists_all_controllers_and_keeps_widget_output() {
+        use crate::protocol::Model;
+        let shared = Shared::new(Settings::default());
+        {
+            let mut state = shared.status.lock();
+            state.connect(1, Model::DualShock4, true);
+            state.connect(2, Model::DualSense, true);
+            state.connect(3, Model::DualSense, false);
+            let active = state.controllers.get_mut(&1).unwrap();
+            active.source = Some("Speakers".into());
+            active.active_headset = true;
+        }
+        let response = status(&shared);
+        assert_eq!(response["controllers"].as_array().unwrap().len(), 3);
+        assert_eq!(response["controller"]["name"], "DualShock 4");
+        assert_eq!(response["output"], "headset");
+        assert_eq!(response["controllers"][1]["streaming"], false);
+    }
+
+    #[test]
     fn status_needs_marker_and_local_host() {
-        let ok = call(&format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nX-DualSound: 1\r\n\r\n"));
+        let ok = call(&format!(
+            "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nX-DualSound: 1\r\n\r\n"
+        ));
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
         assert!(ok.contains("\"author\":\"Northvector\""));
-        let no_marker = call(&format!("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n"));
+        let no_marker = call(&format!(
+            "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n"
+        ));
         assert!(no_marker.starts_with("HTTP/1.1 403"));
-        let rebinding = call("GET /api/status HTTP/1.1\r\nHost: evil.example:47921\r\nX-DualSound: 1\r\n\r\n");
+        let rebinding =
+            call("GET /api/status HTTP/1.1\r\nHost: evil.example:47921\r\nX-DualSound: 1\r\n\r\n");
         assert!(rebinding.starts_with("HTTP/1.1 403"));
     }
 
     #[test]
     fn rejects_bad_values() {
-        let bad = call(&format!("POST /api/set?route=moon HTTP/1.1\r\nHost: localhost:{PORT}\r\nX-DualSound: 1\r\n\r\n"));
+        let bad = call(&format!(
+            "POST /api/set?route=moon HTTP/1.1\r\nHost: localhost:{PORT}\r\nX-DualSound: 1\r\n\r\n"
+        ));
         assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
     }
 }

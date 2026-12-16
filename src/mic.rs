@@ -1,6 +1,7 @@
 //! Session-scoped microphone. No audio is written to disk or sent off this PC.
 use crate::{audio::Worker, shared::Shared, usb_mic};
 use anyhow::{anyhow, bail, Context, Result};
+use nanoaudio_core::codec::Decoder as SbcDecode;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::net::TcpListener;
@@ -50,7 +51,7 @@ pub fn install() -> Result<()> {
 
 pub fn toggle(shared: &Shared) {
     let mut status = shared.status.lock();
-    if status.mic_available {
+    if status.mic_owner.is_some() {
         status.mic_enabled = !status.mic_enabled;
         status.mic_message = if status.mic_enabled {
             "Starting microphone".into()
@@ -64,11 +65,23 @@ pub fn toggle(shared: &Shared) {
 pub struct Frames {
     pub processing: crate::mic_dsp::Controls,
     queue: Mutex<VecDeque<[u8; 71]>>,
+    ds4_pcm: Mutex<VecDeque<i16>>,
     last_input: Mutex<Option<Instant>>,
     last_output: Mutex<Option<(Instant, u16)>>,
     pub ready: AtomicBool,
 }
 impl Frames {
+    pub fn push_ds4(&self, samples: &[i16]) {
+        *self.last_input.lock() = Some(Instant::now());
+        let mut queue = self.ds4_pcm.lock();
+        if queue.len() > 4800 {
+            queue.clear();
+        }
+        // The virtual microphone consumes 48 kHz mono; the DS4 supplies 16 kHz.
+        for &sample in samples {
+            queue.extend([sample; 3]);
+        }
+    }
     pub fn push(&self, packet: &[u8]) {
         *self.last_input.lock() = Some(Instant::now());
         let mut frames = self.queue.lock();
@@ -98,15 +111,35 @@ impl Frames {
     }
 }
 
+pub struct Ds4Decoder(nanoaudio_sbc::SbcDecoder);
+impl Ds4Decoder {
+    pub fn new() -> Self {
+        Self(nanoaudio_sbc::SbcDecoder::new())
+    }
+    pub fn push_report(&mut self, frames: &Frames, report: &[u8]) {
+        crate::ds4::microphone_frames(report, |encoded| {
+            let mut pcm = [0i16; 256];
+            if let Ok(progress) = self.0.decode(encoded, &mut pcm) {
+                if progress.consumed == encoded.len() && progress.produced > 0 {
+                    frames.push_ds4(&pcm[..progress.produced]);
+                }
+            } else {
+                self.0.reset();
+            }
+        });
+    }
+}
+
 struct Decoder {
     processor: crate::mic_dsp::Processor,
     opus: opus1::OpusDecoder,
     frame: [i16; 480],
     position: usize,
     last_request: Option<Instant>,
+    ds4: bool,
 }
 impl Decoder {
-    fn new() -> Result<Self> {
+    fn new(ds4: bool) -> Result<Self> {
         Ok(Self {
             processor: Default::default(),
             opus: opus1::OpusDecoder::new(opus1::SampleRate::Hz48000, opus1::Channels::Mono)
@@ -114,9 +147,24 @@ impl Decoder {
             frame: [0; 480],
             position: 480,
             last_request: None,
+            ds4,
         })
     }
     fn packet(&mut self, frames: &Frames) -> [i16; 48] {
+        if self.ds4 {
+            let mut output = [0; 48];
+            let mut queue = frames.ds4_pcm.lock();
+            let excess = queue.len().saturating_sub(4800);
+            queue.drain(..excess);
+            for sample in &mut output {
+                *sample = queue.pop_front().unwrap_or(0);
+            }
+            *frames.last_output.lock() = Some((
+                Instant::now(),
+                output.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0),
+            ));
+            return output;
+        }
         // A game can close and reopen the endpoint without detaching it.
         // Discard old speech before serving a new capture stream.
         if self
@@ -161,12 +209,13 @@ impl Decoder {
     }
 }
 
-pub fn start(shared: Arc<Shared>, frames: Arc<Frames>) -> Worker {
+pub fn start(shared: Arc<Shared>, frames: Arc<Frames>, ds4: bool) -> Worker {
     frames.queue.lock().clear();
+    frames.ds4_pcm.lock().clear();
     *frames.last_input.lock() = None;
     *frames.last_output.lock() = None;
     Worker::spawn("microphone", move |stop| {
-        let result = run(&shared, &frames, &stop);
+        let result = run(&shared, &frames, &stop, ds4);
         frames.ready.store(false, Ordering::Release);
         if !stop.load(Ordering::Acquire) {
             let message = match result {
@@ -181,7 +230,7 @@ pub fn start(shared: Arc<Shared>, frames: Arc<Frames>) -> Worker {
     })
 }
 
-fn run(shared: &Shared, frames: &Frames, stop: &AtomicBool) -> Result<()> {
+fn run(shared: &Shared, frames: &Frames, stop: &AtomicBool, ds4: bool) -> Result<()> {
     let exe = std::path::PathBuf::from(
         std::env::var_os("ProgramFiles").context("Program Files unavailable")?,
     )
@@ -189,7 +238,7 @@ fn run(shared: &Shared, frames: &Frames, stop: &AtomicBool) -> Result<()> {
     if !exe.is_file() {
         bail!("Run dualsound --install-mic first");
     }
-    let mut decoder = Decoder::new()?;
+    let mut decoder = Decoder::new(ds4)?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port().to_string();
@@ -248,6 +297,35 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
+    fn ds4_headset_report_reaches_virtual_microphone_as_mono_pcm() {
+        use nanoaudio_core::codec::Encoder;
+        use nanoaudio_sbc::{SbcEncoder, SbcParameters};
+
+        let mut report = [0; 547];
+        report[..3].copy_from_slice(&[0x13, 0x80, 0x80]);
+        report[32] = 0x60; // Headphones and microphone connected.
+        report[80] = 0x01;
+        let mut encoder = SbcEncoder::new(SbcParameters::MSBC).unwrap();
+        let mono: [i16; 120] = std::array::from_fn(|i| ((i as f32 * 0.3).sin() * 8000.0) as i16);
+        let encoded = encoder.encode(&mono, &mut report[81..138]).unwrap();
+        assert_eq!(encoded.produced, 57);
+        let crc = crate::protocol::crc32_continue(0, &[0xA1]);
+        let crc = crate::protocol::crc32_continue(crc, &report[..202]);
+        report[202..206].copy_from_slice(&crc.to_le_bytes());
+
+        let frames = Frames::default();
+        Ds4Decoder::new().push_report(&frames, &report);
+        let sample_count = mono.len() * 3;
+        assert_eq!(frames.ds4_pcm.lock().len(), sample_count);
+        let mut decoder = Decoder::new(true).unwrap();
+        let pcm: Vec<_> = (0..8).flat_map(|_| decoder.packet(&frames)).collect();
+        let (audio, silence) = pcm.split_at(sample_count);
+        assert!(audio.chunks_exact(3).all(|s| s[0] == s[1] && s[1] == s[2]));
+        assert!(audio.iter().any(|&sample| sample.unsigned_abs() > 1000));
+        assert!(silence.iter().all(|&sample| sample == 0));
+    }
+
+    #[test]
     fn microphone_status_distinguishes_input_and_delivery() {
         let frames = Frames::default();
         assert!(frames.status().contains("waiting"));
@@ -260,13 +338,14 @@ mod tests {
         assert!(frames.status().contains("50%"));
         *frames.last_input.lock() = Some(Instant::now() - Duration::from_secs(2));
         assert!(frames.status().contains("waiting"));
-        assert_eq!(Decoder::new().unwrap().packet(&frames), [0; 48]);
+        assert_eq!(Decoder::new(false).unwrap().packet(&frames), [0; 48]);
         assert!(frames.queue.lock().is_empty());
     }
 
     #[test]
     fn usb_host_receives_decoded_opus_then_silence() -> Result<()> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
         let mut host = TcpStream::connect(listener.local_addr()?)?;
         host.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut encoder = opus1::OpusEncoder::new(
@@ -282,12 +361,17 @@ mod tests {
         let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
         let mut opus = [0; 71];
         assert_eq!(encoder.encode(&tone, 480, &mut opus).unwrap(), 71);
+        let socket = listener.accept()?.0;
+        // Force the mode that Winsock inherits from the listener.
+        socket.set_nonblocking(true)?;
+        let (serve_started, start) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || -> Result<()> {
             let frames = Frames::default();
             frames.push(&opus);
-            let mut decoder = Decoder::new()?;
+            let mut decoder = Decoder::new(false)?;
+            serve_started.send(())?;
             usb_mic::serve(
-                listener.accept()?.0,
+                socket,
                 "1-1",
                 &AtomicBool::new(false),
                 || {},
@@ -297,7 +381,10 @@ mod tests {
         let mut import = [0; 40];
         import[..4].copy_from_slice(&[1, 17, 128, 3]);
         import[8..11].copy_from_slice(b"1-1");
-        host.write_all(&import)?;
+        start.recv_timeout(Duration::from_secs(2))?;
+        host.write_all(&import[..8])?;
+        std::thread::sleep(Duration::from_millis(50));
+        host.write_all(&import[8..])?;
         let mut device = [0; 320];
         host.read_exact(&mut device)?;
         assert_eq!(&device[..4], &[1, 17, 0, 3]);
